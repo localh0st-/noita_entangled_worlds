@@ -73,9 +73,14 @@ impl EntitySync {
         self.local_diff_model.has_gid(gid) || self.remote_models.values().any(|r| r.has_gid(gid))
     }*/
     pub(crate) fn track_entity(&mut self, ent: EntityID) {
-        let _ = self
-            .local_diff_model
-            .track_and_upload_entity(ent, &mut self.entity_manager);
+        if !ent.is_alive() || self.local_diff_model.is_entity_tracked(ent) {
+            return;
+        }
+        if self.should_be_tracked(ent).unwrap_or(false) {
+            let _ = self
+                .local_diff_model
+                .track_and_upload_entity(ent, &mut self.entity_manager);
+        }
     }
     pub(crate) fn notrack_entity(&mut self, ent: EntityID) {
         self.dont_track.insert(ent);
@@ -366,6 +371,7 @@ impl EntitySync {
                 let _ = crate::ExtState::with_global(|state| {
                     state.fps_by_player.remove(&peer);
                     state.player_entity_map.remove_by_left(&peer);
+                    state.cam_pos.remove(&peer);
                 });
             }
             shared::des::ProxyToDes::DeleteEntity(entity) => {
@@ -593,6 +599,16 @@ impl Module for EntitySync {
                     cost.set_stealable(false)?;
                     handle.get_var_or_default(const { VarName::from_str("ew_was_stealable") })?;
                 }
+                if handle
+                    .try_get_first_component_including_disabled::<noita_api::ItemComponent>(
+                        ComponentTag::None,
+                    )
+                    .is_some()
+                    && entity.root()? == Some(entity)
+                {
+                    let (ix, iy) = entity.position()?;
+                    diff_model::hold_over_ungenerated_world(&mut handle, ix, iy)?;
+                }
                 self.to_track.push(entity);
             }
         } else if kill
@@ -809,7 +825,7 @@ impl Module for EntitySync {
                             Ok(v) => v,
                             Err(err) => {
                                 errors.push(err);
-                                break;
+                                continue;
                             }
                         };
                         self.remote_index.insert(*owner, v);

@@ -49,7 +49,7 @@ end
 
 function util.do_i_own(ent)
     local gid
-    for _, v in ipairs(EntityGetComponent(ent, "VariableStorageComponent") or {}) do
+    for _, v in ipairs(EntityGetComponentIncludingDisabled(ent, "VariableStorageComponent") or {}) do
         if ComponentGetValue2(v, "name") == "ew_gid_lid" then
             gid = v
             break
@@ -361,6 +361,10 @@ function util.deserialize_entity(ent_data, x, y)
         np.DeserializeEntity(ent, ent_data)
     else
         np.DeserializeEntity(ent, ent_data, x, y)
+        local item_comp = EntityGetFirstComponentIncludingDisabled(ent, "ItemComponent")
+        if item_comp ~= nil then
+            ComponentSetValue2(item_comp, "spawn_pos", x, y)
+        end
     end
     if EntityGetFirstComponentIncludingDisabled(ent, "WorldStateComponent") ~= nil then
         print("Tried to deserialize WorldStateEntity. The world is screwed.")

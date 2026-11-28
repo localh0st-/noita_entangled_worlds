@@ -1,5 +1,5 @@
 use crate::lua::{LuaGetValue, LuaPutValue, LuaState};
-use crate::{AbilityComponent, EntityID};
+use crate::{AbilityComponent, EntityID, ItemComponent};
 use eyre::{Context, OptionExt};
 pub fn serialize_entity(entity: EntityID) -> eyre::Result<Vec<u8>> {
     let lua = LuaState::current()?;
@@ -38,6 +38,9 @@ pub fn deserialize_entity(entity_data: &[u8], x: f32, y: f32) -> eyre::Result<En
         ability.set_m_next_frame_usable(0)?;
         ability.set_m_reload_next_frame_usable(0)?;
         ability.set_m_cast_delay_start_frame(0)?;
+    }
+    if let Some(item) = ent.try_get_first_component_including_disabled::<ItemComponent>(None)? {
+        item.set_spawn_pos((x, y))?;
     }
     Ok(ent)
 }

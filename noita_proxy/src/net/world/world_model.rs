@@ -178,11 +178,7 @@ impl WorldModel {
         // transition instead.
         let mut chunk_dirty = false;
         'outer: for run in runs {
-            let flags = if run.data.flags > 0 {
-                PixelFlags::Fluid
-            } else {
-                PixelFlags::Normal
-            };
+            let flags = PixelFlags::from_raw(run.data.flags);
             for _ in 0..run.length {
                 if written >= capacity {
                     break 'outer;
@@ -377,9 +373,31 @@ impl WorldModel {
         chunk_data.apply_to_chunk(chunk);
     }
 
+    /// Installs a baseline snapshot into `outbound_model` without marking the
+    /// chunk dirty in `updated_chunks`, so a subsequent `add_end` for an
+    /// unrelated ring does not re-process this chunk with that ring's priority.
+    pub(crate) fn apply_chunk_data_silent(&mut self, chunk: ChunkCoord, chunk_data: &ChunkData) {
+        let entry = self.chunks.entry(chunk).or_default();
+        chunk_data.apply_to_chunk(entry);
+        entry.clear_changed();
+    }
+
     pub(crate) fn get_chunk_data(&self, chunk: ChunkCoord) -> Option<ChunkData> {
         let chunk = self.chunks.get(&chunk)?;
         Some(chunk.to_chunk_data())
+    }
+
+    /// Re-queues an already-stored chunk to be sent whole to Noita on the next
+    /// `get_all_noita_updates()`, e.g. when Noita deferred decoding because its
+    /// local 512x512 chunk was not loaded yet.
+    pub(crate) fn mark_full_write(&mut self, chunk: ChunkCoord) -> bool {
+        if self.chunks.contains_key(&chunk) {
+            self.updated_chunks.insert(chunk);
+            self.full_write_chunks.insert(chunk);
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn forget_chunk(&mut self, chunk: ChunkCoord) {
@@ -593,5 +611,69 @@ mod tests {
         model.forget_chunk(coord);
         assert!(model.get_all_noita_updates().is_empty());
         assert!(model.full_write_chunks.is_empty());
+    }
+
+    /// Igniting or extinguishing a cell without changing its material must
+    /// still mark the pixel dirty and propagate the burning flag bit (2)
+    /// alongside the static liquid bit (1).
+    #[test]
+    fn burning_flag_transitions_emit_deltas() {
+        let mut outbound = WorldModel::default();
+        let mut inbound = WorldModel::default();
+        let mut changed = FxHashSet::default();
+        let coord = ChunkCoord(0, 0);
+
+        // Initial static wood cell (material 10, flags = 1: static, not burning).
+        let base = NoitaWorldUpdate {
+            header: Header {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+                run_count: 1,
+            },
+            runs: vec![PixelRun {
+                length: 1,
+                data: RawPixel {
+                    material: 10,
+                    flags: 1,
+                },
+            }],
+        };
+        outbound.apply_noita_update(&base, &mut changed);
+        outbound.reset_change_tracking();
+
+        // Same material catches fire (flags = 3: static | burning).
+        let ignited = NoitaWorldUpdate {
+            header: base.header,
+            runs: vec![PixelRun {
+                length: 1,
+                data: RawPixel {
+                    material: 10,
+                    flags: 3,
+                },
+            }],
+        };
+        outbound.apply_noita_update(&ignited, &mut changed);
+        assert!(outbound.updated_chunks().contains(&coord));
+        let delta = outbound.get_chunk_delta(coord, false).unwrap();
+        outbound.reset_change_tracking();
+
+        inbound.apply_chunk_delta(&delta);
+        let bytes = inbound.get_all_noita_updates();
+        assert_eq!(bytes.len(), 1);
+        let decoded = NoitaWorldUpdate::load(&bytes[0]);
+        assert_eq!(decoded.runs[0].data.material, 10);
+        assert_eq!(decoded.runs[0].data.flags, 3);
+        inbound.reset_change_tracking();
+
+        // Extinguished (flags = 1 again): must also emit a delta clearing bit 1.
+        outbound.apply_noita_update(&base, &mut changed);
+        let delta2 = outbound.get_chunk_delta(coord, false).unwrap();
+        inbound.apply_chunk_delta(&delta2);
+        let bytes2 = inbound.get_all_noita_updates();
+        let decoded2 = NoitaWorldUpdate::load(&bytes2[0]);
+        assert_eq!(decoded2.runs[0].data.material, 10);
+        assert_eq!(decoded2.runs[0].data.flags, 1);
     }
 }

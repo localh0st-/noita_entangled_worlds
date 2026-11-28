@@ -667,6 +667,7 @@ function OnWorldPostUpdate() -- This is called every time the game has finished 
     util.tpcall(on_world_post_update_inner)
     ctx.events = {}
     net.proxy_send("flush", "")
+    ewext.netmanager_flush()
     ctx.finish()
 end
 

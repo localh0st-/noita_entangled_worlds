@@ -111,6 +111,11 @@ impl ParticleWorldState {
                 let cell = self.get_cell_raw(x, y);
                 if let Some(cell) = cell {
                     let cell_type = self.get_cell_type(cell).unwrap_or(ntypes::CellType::None);
+                    let burning_flag = if cell.is_burning {
+                        decode::CELL_FLAG_BURNING
+                    } else {
+                        0
+                    };
                     match cell_type {
                         ntypes::CellType::None => {}
                         // Nobody knows how box2d pixels work.
@@ -118,10 +123,11 @@ impl ParticleWorldState {
                         ntypes::CellType::Liquid => {
                             raw_pixel.material = self.get_cell_material_id(cell);
                             let cell: &ntypes::LiquidCell = unsafe { mem::transmute(cell) };
-                            raw_pixel.flags = cell.is_static as u8;
+                            raw_pixel.flags = (cell.is_static as u8) | burning_flag;
                         }
                         ntypes::CellType::Gas | ntypes::CellType::Fire => {
                             raw_pixel.material = self.get_cell_material_id(cell);
+                            raw_pixel.flags = burning_flag;
                         }
                         // ???
                         _ => {}

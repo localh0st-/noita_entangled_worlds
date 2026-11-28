@@ -471,12 +471,12 @@ impl EntityID {
                 .any(|e| e == &GameEffectData::Normal(GameEffectEnum::OnFire))
             {
                 let _ = damage.set_m_fire_probability(100);
-                let _ = damage.set_m_fire_probability(1600);
-                let _ = damage.set_m_fire_probability(1600);
+                let _ = damage.set_m_fire_frames_left(1600);
+                let _ = damage.set_m_fire_duration_frames(1600);
             } else {
                 let _ = damage.set_m_fire_probability(0);
-                let _ = damage.set_m_fire_probability(0);
-                let _ = damage.set_m_fire_probability(0);
+                let _ = damage.set_m_fire_frames_left(0);
+                let _ = damage.set_m_fire_duration_frames(0);
             }
         }
         Ok(())
@@ -864,6 +864,7 @@ pub mod raw {
         lua.call(1, 6)
             .wrap_err("Failed to call PhysicsBodyIDGetTransform")?;
         if lua.is_nil_or_none(-1) {
+            lua.pop_last_n(6);
             Ok(None)
         } else {
             match LuaGetValue::get(lua, -1) {

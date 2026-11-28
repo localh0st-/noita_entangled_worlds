@@ -97,10 +97,43 @@ function world_sync.on_world_initialized()
     -- do_benchmark()
 end
 
+local announced_chunks = {}
+local pending_resync = {}
+local awaiting_resync = {}
+local last_world_num = nil
+
+local function chunk_key(cx, cy)
+    return cx .. ":" .. cy
+end
+
+local function should_keep_chunk(chx, chy, x, y, cx, cy, is_notplayer)
+    local near_cam = chx <= cx + 2 and chx >= cx - 2 and chy <= cy + 2 and chy >= cy - 2
+    if math.abs(x - cx) > 2 or math.abs(y - cy) > 2 or is_notplayer then
+        local near_player = chx <= x + 2 and chx >= x - 2 and chy <= y + 2 and chy >= y - 2
+        return near_player or near_cam
+    end
+    local near_player = chx <= x + 3 and chx >= x - 3 and chy <= y + 3 and chy >= y - 3
+    return near_player or near_cam
+end
+
 local function send_chunks(cx, cy)
+    local key = chunk_key(cx, cy)
+    if pending_resync[key] ~= nil then
+        return false
+    end
+    local wait_frame = awaiting_resync[key]
+    if wait_frame ~= nil then
+        if GameGetFrameNum() - wait_frame < 60 then
+            return false
+        end
+        awaiting_resync[key] = nil
+    end
     local chx, chy = cx * CHUNK_SIZE, cy * CHUNK_SIZE
     local crect = rect.Rectangle(chx, chy, chx + CHUNK_SIZE, chy + CHUNK_SIZE)
-    if DoesWorldExistAt(crect.left, crect.top, crect.right, crect.bottom) then
+    -- DoesWorldExistAt uses inclusive bounds whereas encode_area uses half-open
+    -- [left, right), so subtract 1 on right/bottom to avoid waiting for the next
+    -- 512x512 Noita chunk on every 4th 128x128 chunk boundary.
+    if DoesWorldExistAt(crect.left, crect.top, crect.right - 1, crect.bottom - 1) then
         local area = world.encode_area(crect.left, crect.top, crect.right, crect.bottom, encoded_area)
         if area ~= nil then
             --if ctx.proxy_opt.debug then
@@ -108,23 +141,36 @@ local function send_chunks(cx, cy)
             --end
             local str = ffi.string(area, world.encoded_size(area))
             net.proxy_bin_send(KEY_WORLD_FRAME, str)
+            announced_chunks[key] = { cx, cy }
+            return true
         end
     end
+    return false
 end
 local int = 4 -- ctx.proxy_opt.world_sync_interval
+local last_pos_sent = nil
 
 local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
-    --local grid_world = world_ffi.get_grid_world()
-    --local chunk_map = grid_world.vtable.get_chunk_map(grid_world)
-    --local thread_impl = grid_world.mThreadImpl
-    if GameGetFrameNum() % int == 0 then
+    local frame = GameGetFrameNum()
+    local half = math.floor(int / 2)
+    local sent_pos = false
+    local function next_pos_data()
+        if not sent_pos then
+            sent_pos = true
+            return pos_data
+        end
+        return tostring(ctx.proxy_opt.world_num)
+    end
+
+    if frame % int == 0 then
         send_chunks(ocx, ocy)
         local pri = priority
         if give_0 then
             pri = 0
         end
-        net.proxy_bin_send(KEY_WORLD_END, string.char(pri) .. pos_data)
-    elseif GameGetFrameNum() % int == 2 then
+        net.proxy_bin_send(KEY_WORLD_END, string.char(pri) .. next_pos_data())
+    end
+    if frame % int == half then
         if iter_fast == 0 then
             send_chunks(ocx + 1, ocy)
             send_chunks(ocx + 1, ocy + 1)
@@ -138,12 +184,12 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
             send_chunks(ocx, ocy - 1)
             send_chunks(ocx + 1, ocy - 1)
         end
-        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 1, 16)) .. pos_data)
-        iter_fast = iter_fast + 1
-        if iter_fast == 4 then
-            iter_fast = 0
-        end
-    elseif GameGetFrameNum() % (int * 4) == 3 then
+        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 1, 16)) .. next_pos_data())
+        iter_fast = (iter_fast + 1) % 4
+    end
+    local ring2_period = int * 2
+    local ring2_phase = math.min(3, ring2_period - 1)
+    if frame % ring2_period == ring2_phase then
         if iter_slow == 0 then
             send_chunks(ocx + 2, ocy - 1)
             send_chunks(ocx + 2, ocy)
@@ -165,12 +211,12 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
             send_chunks(ocx + 1, ocy - 2)
             send_chunks(ocx + 2, ocy - 2)
         end
-        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 2, 16)) .. pos_data)
-        iter_slow = iter_slow + 1
-        if iter_slow == 4 then
-            iter_slow = 0
-        end
-    elseif (priority == 0 and not GameHasFlagRun("ending_game_completed")) and GameGetFrameNum() % (int * 3) == 1 then
+        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 2, 16)) .. next_pos_data())
+        iter_slow = (iter_slow + 1) % 4
+    end
+    local ring3_period = int * 2
+    local ring3_phase = math.min(1, ring3_period - 1)
+    if (priority == 0 and not GameHasFlagRun("ending_game_completed")) and frame % ring3_period == ring3_phase then
         if iter_slow_2 == 0 then
             send_chunks(ocx + 3, ocy)
             send_chunks(ocx + 3, ocy + 1)
@@ -202,22 +248,76 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
             send_chunks(ocx + 3, ocy - 2)
             send_chunks(ocx + 3, ocy - 1)
         end
-        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 2, 16)) .. pos_data)
-        iter_slow_2 = iter_slow_2 + 1
-        if iter_slow_2 == 6 then
-            iter_slow_2 = 0
-        end
+        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 2, 16)) .. next_pos_data())
+        iter_slow_2 = (iter_slow_2 + 1) % 6
     end
+    return sent_pos
 end
 
-local wait
+local function discover_new_chunks(ocx, ocy, cx, cy, is_notplayer, base_pri, pos_data)
+    local seen = {}
+    local newly_ready = {}
+    local function consider(tx, ty)
+        local key = chunk_key(tx, ty)
+        if seen[key] or announced_chunks[key] ~= nil or pending_resync[key] ~= nil then
+            return
+        end
+        seen[key] = true
+        local chx, chy = tx * CHUNK_SIZE, ty * CHUNK_SIZE
+        if DoesWorldExistAt(chx, chy, chx + CHUNK_SIZE - 1, chy + CHUNK_SIZE - 1) then
+            local dx, dy = tx - cx, ty - cy
+            table.insert(newly_ready, { tx, ty, dx * dx + dy * dy })
+        end
+    end
+
+    local pr = (math.abs(cx - ocx) > 2 or math.abs(cy - ocy) > 2 or is_notplayer) and 2 or 3
+    for dx = -pr, pr do
+        for dy = -pr, pr do
+            consider(ocx + dx, ocy + dy)
+        end
+    end
+    for dx = -2, 2 do
+        for dy = -2, 2 do
+            consider(cx + dx, cy + dy)
+        end
+    end
+
+    if #newly_ready == 0 then
+        return false
+    end
+    table.sort(newly_ready, function(a, b)
+        return a[3] < b[3]
+    end)
+
+    local sent_any = false
+    local limit = math.min(#newly_ready, 6)
+    for i = 1, limit do
+        if send_chunks(newly_ready[i][1], newly_ready[i][2]) then
+            sent_any = true
+        end
+    end
+    if sent_any then
+        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(base_pri + 2, 16)) .. pos_data)
+    end
+    return sent_any
+end
 
 function world_sync.on_world_update()
-    if ctx.run_ended or (wait ~= nil and wait > GameGetFrameNum()) then
+    if ctx.run_ended then
         return
     end
-    wait = nil
-    int = math.floor(tonumber(ModSettingGet("quant.ew.world_sync") or 4) or 4 + 0.5)
+    local frame = GameGetFrameNum()
+    if frame % 30 == 0 then
+        int = math.max(1, math.floor((tonumber(ModSettingGet("quant.ew.world_sync")) or 4) + 0.5))
+    end
+    local world_num = ctx.proxy_opt.world_num
+    if last_world_num ~= world_num then
+        last_world_num = world_num
+        announced_chunks = {}
+        pending_resync = {}
+        awaiting_resync = {}
+        last_pos_sent = nil
+    end
     local cx, cy = GameGetCameraPos()
     cx, cy = math.floor(cx / CHUNK_SIZE), math.floor(cy / CHUNK_SIZE)
     local player_data = ctx.my_player
@@ -227,38 +327,102 @@ function world_sync.on_world_update()
     local px, py = EntityGetTransform(player_data.entity)
     -- Original Chunk x/y
     local ocx, ocy = math.floor(px / CHUNK_SIZE), math.floor(py / CHUNK_SIZE)
-    local n = 0
-    if EntityHasTag(ctx.my_player.entity, "ew_notplayer") or GameHasFlagRun("ending_game_completed") then
-        n = 1
+    local is_notplayer = EntityHasTag(ctx.my_player.entity, "ew_notplayer") or GameHasFlagRun("ending_game_completed")
+    local n = is_notplayer and 1 or 0
+
+    -- Prune chunks that left the active window so re-entering them triggers
+    -- immediate discovery again.
+    for key, coord in pairs(announced_chunks) do
+        if not should_keep_chunk(coord[1], coord[2], ocx, ocy, cx, cy, is_notplayer) then
+            announced_chunks[key] = nil
+        end
     end
+
+    -- Request full resyncs for any inbound chunks that arrived while their
+    -- 512x512 Noita chunk was not yet loaded locally.
+    for key, coord in pairs(pending_resync) do
+        local rcx, rcy = coord[1], coord[2]
+        if not should_keep_chunk(rcx, rcy, ocx, ocy, cx, cy, is_notplayer) then
+            pending_resync[key] = nil
+        else
+            local chx, chy = rcx * CHUNK_SIZE, rcy * CHUNK_SIZE
+            if DoesWorldExistAt(chx, chy, chx + CHUNK_SIZE - 1, chy + CHUNK_SIZE - 1) then
+                pending_resync[key] = nil
+                awaiting_resync[key] = frame
+                net.proxy_send("resync_chunk", rcx .. " " .. rcy)
+            end
+        end
+    end
+
+    local full_pos = ocx .. ":" .. ocy .. ":" .. cx .. ":" .. cy .. ":" .. n .. ":" .. world_num
+    local pos_changed = full_pos ~= last_pos_sent
     local pos_data
-    if GameGetFrameNum() % int ~= 0 and GameGetFrameNum() % (int * 4) == 3 then
-        pos_data = ocx .. ":" .. ocy .. ":" .. cx .. ":" .. cy .. ":" .. n .. ":" .. ctx.proxy_opt.world_num
+    if pos_changed or frame % (int * 4) == 0 then
+        pos_data = full_pos
     else
-        pos_data = ctx.proxy_opt.world_num
+        pos_data = tostring(world_num)
     end
+    local sent_pos
+    local base_pri = 0
     if math.abs(cx - ocx) > 2 or math.abs(cy - ocy) > 2 then
         if ctx.spectating_over_peer_id ~= nil and ctx.spectating_over_peer_id ~= ctx.my_id then
-            if GameGetFrameNum() % 3 ~= 2 then
-                get_all_chunks(cx, cy, pos_data, 16, false)
+            base_pri = 16
+            if frame % 3 ~= 2 then
+                sent_pos = get_all_chunks(cx, cy, pos_data, 16, false)
             else
-                get_all_chunks(ocx, ocy, pos_data, 16, true)
+                sent_pos = get_all_chunks(ocx, ocy, pos_data, 16, true)
             end
         else
-            wait = GameGetFrameNum() + 30
+            if EntityHasTag(ctx.my_player.entity, "ew_notplayer") then
+                base_pri = 16
+            end
+            sent_pos = get_all_chunks(ocx, ocy, pos_data, base_pri, true)
         end
     else
-        local pri = 0
         if EntityHasTag(ctx.my_player.entity, "ew_notplayer") then
-            pri = 16
+            base_pri = 16
         end
-        get_all_chunks(ocx, ocy, pos_data, pri, true)
+        sent_pos = get_all_chunks(ocx, ocy, pos_data, base_pri, true)
+    end
+
+    -- Immediately announce newly loaded chunks in the active player + camera
+    -- window instead of waiting up to 1s+ for Ring 2 / Ring 3 round-robin.
+    local discover_pos = sent_pos and tostring(world_num) or pos_data
+    if discover_new_chunks(ocx, ocy, cx, cy, is_notplayer, base_pri, discover_pos) then
+        sent_pos = true
+    end
+
+    if pos_changed then
+        if not sent_pos then
+            -- Immediately notify the proxy of chunk/camera movement even on an
+            -- off-cadence frame so should_kill does not unload new chunks.
+            net.proxy_bin_send(KEY_WORLD_END, string.char(0) .. full_pos)
+        end
+        last_pos_sent = full_pos
     end
 end
 
 local PixelRun_const_ptr = ffi.typeof("struct PixelRun const*")
+local EncodedAreaHeader_const_ptr = ffi.typeof("struct EncodedAreaHeader const*")
+local ENCODED_HEADER_SIZE = ffi.sizeof(world.EncodedAreaHeader)
 
 function world_sync.handle_world_data(datum)
+    if #datum >= ENCODED_HEADER_SIZE then
+        local header = ffi.cast(EncodedAreaHeader_const_ptr, ffi.cast("char const*", datum))
+        local x, y, w, h = header.x, header.y, header.w, header.h
+        local rcx, rcy = math.floor(x / CHUNK_SIZE), math.floor(y / CHUNK_SIZE)
+        local key = chunk_key(rcx, rcy)
+        if not DoesWorldExistAt(x, y, x + w, y + h) then
+            -- Defer instead of silently dropping all pixels into an unloaded
+            -- 512x512 chunk; on_world_update will request a full resend once
+            -- Noita finishes streaming this chunk in.
+            pending_resync[key] = { rcx, rcy }
+            return
+        end
+        pending_resync[key] = nil
+        awaiting_resync[key] = nil
+    end
+
     if rust_decode_ready then
         -- `datum` is a Lua string and stays alive across this call, so passing
         -- its address is safe.
@@ -288,8 +452,8 @@ function world_sync.handle_world_data(datum)
         return
     end
     local grid_world = world_ffi.get_grid_world()
-    local header = ffi.cast("struct EncodedAreaHeader const*", ffi.cast("char const*", datum))
-    local runs = ffi.cast(PixelRun_const_ptr, ffi.cast("const char*", datum) + ffi.sizeof(world.EncodedAreaHeader))
+    local header = ffi.cast(EncodedAreaHeader_const_ptr, ffi.cast("char const*", datum))
+    local runs = ffi.cast(PixelRun_const_ptr, ffi.cast("const char*", datum) + ENCODED_HEADER_SIZE)
     world.decode(grid_world, header, runs)
 end
 
@@ -303,6 +467,10 @@ end
 
 net.net_handling.proxy[0] = function(_, value)
     world_sync.handle_world_data(value)
+end
+
+net.net_handling.proxy.world_ack = function(_, value)
+    net.proxy_send("world_ack", value)
 end
 
 return world_sync

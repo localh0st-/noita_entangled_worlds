@@ -35,7 +35,7 @@ use crate::{
 
 mod message_stream;
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, Encode, Decode, Clone)]
 enum InternalMessage {
     Normal(OutboundMessage),
     RemoteConnected(PeerId),
@@ -60,10 +60,28 @@ enum DirectConnectionError {
 struct DirectPeer {
     my_id: PeerId,
     remote_id: PeerId,
-    send_stream: message_stream::SendMessageStream<InternalMessage>,
+    send_tx: tokio::sync::mpsc::UnboundedSender<InternalMessage>,
 }
 
 impl DirectPeer {
+    async fn send_task(
+        shared: Arc<Shared>,
+        mut send_stream: message_stream::SendMessageStream<InternalMessage>,
+        mut send_rx: tokio::sync::mpsc::UnboundedReceiver<InternalMessage>,
+        remote_id: PeerId,
+    ) {
+        while let Some(msg) = send_rx.recv().await {
+            if let Err(err) = send_stream.send(&msg).await {
+                warn!("Could not send message to {remote_id}: {err}. Stopping.");
+                shared
+                    .internal_events_s
+                    .send(InternalEvent::Disconnected(remote_id))
+                    .ok();
+                break;
+            }
+        }
+    }
+
     async fn recv_task(shared: Arc<Shared>, recv_stream: RecvStream, remote_id: PeerId) {
         let mut recv_stream = message_stream::RecvMessageStream::new(recv_stream);
         while let Ok(msg) = recv_stream.recv().await {
@@ -102,13 +120,20 @@ impl DirectPeer {
             .map_err(|_err| DirectConnectionError::InitialExchangeFailed)?;
 
         let (send_stream, recv_stream) = connection.open_bi().await?;
+        let (send_tx, send_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(Self::send_task(
+            shared.clone(),
+            message_stream::SendMessageStream::new(send_stream),
+            send_rx,
+            assigned_peer_id,
+        ));
         tokio::spawn(Self::recv_task(shared, recv_stream, assigned_peer_id));
-        debug!("Server: spawned recv task");
+        debug!("Server: spawned recv and send tasks");
 
         Ok(Self {
             my_id: PeerId::HOST,
             remote_id: assigned_peer_id,
-            send_stream: message_stream::SendMessageStream::new(send_stream),
+            send_tx,
         })
     }
 
@@ -128,13 +153,20 @@ impl DirectPeer {
         debug!("Got peer id {peer_id}");
 
         let (send_stream, recv_stream) = connection.accept_bi().await?;
+        let (send_tx, send_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(Self::send_task(
+            shared.clone(),
+            message_stream::SendMessageStream::new(send_stream),
+            send_rx,
+            PeerId::HOST,
+        ));
         tokio::spawn(Self::recv_task(shared, recv_stream, PeerId::HOST));
-        debug!("Client: spawned recv task");
+        debug!("Client: spawned recv and send tasks");
 
         Ok(Self {
             my_id: PeerId(peer_id),
             remote_id: PeerId::HOST,
-            send_stream: message_stream::SendMessageStream::new(send_stream),
+            send_tx,
         })
     }
 }
@@ -412,11 +444,8 @@ impl ConnectionManager {
     }
 
     async fn server_send_internal_message(&mut self, peer_id: PeerId, msg: &InternalMessage) {
-        let peer = self.shared.direct_peers.get_mut(&peer_id);
-        // TODO handle lack of peer?
-        if let Some(mut peer) = peer {
-            // TODO handle errors
-            peer.send_stream.send(msg).await.ok();
+        if let Some(peer) = self.shared.direct_peers.get(&peer_id) {
+            peer.send_tx.send(msg.clone()).ok();
         }
     }
 
@@ -425,11 +454,10 @@ impl ConnectionManager {
         excluded: PeerId,
         value: InternalMessage,
     ) {
-        for mut peer in self.shared.direct_peers.iter_mut() {
+        for peer in self.shared.direct_peers.iter() {
             let peer_id = *peer.key();
             if peer_id != excluded {
-                // TODO handle errors
-                peer.send_stream.send(&value).await.ok();
+                peer.send_tx.send(value.clone()).ok();
             }
         }
     }
@@ -470,9 +498,8 @@ impl ConnectionManager {
                     let msg = msg.expect("channel to not be closed");
                     if self.is_server {
                         self.server_send_to_peers(msg).await;
-                    } else {
-                        // TODO handle error
-                        self.host_conn.as_mut().unwrap().send_stream.send(&InternalMessage::Normal(msg)).await.ok();
+                    } else if let Some(host_conn) = &self.host_conn {
+                        host_conn.send_tx.send(InternalMessage::Normal(msg)).ok();
                     }
                 }
                 ev = self.internal_events_r.recv() => {

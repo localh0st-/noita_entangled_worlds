@@ -8,7 +8,12 @@ end
 
 function module.request_flag(flag)
     local current = coroutine.running()
-    net_handling.pending_requests[flag] = current
+    local waiters = net_handling.pending_requests[flag]
+    if waiters ~= nil then
+        table.insert(waiters, current)
+        return coroutine.yield()
+    end
+    net_handling.pending_requests[flag] = { current }
     request_flag(flag)
     return coroutine.yield()
 end
@@ -21,6 +26,7 @@ function module.on_new_entity(arr)
     for _, ent in ipairs(arr) do
         if
             not EntityHasTag(ent, "ew_des")
+            and not EntityHasTag(ent, "ew_no_enemy_sync")
             and EntityGetRootEntity(ent) == ent
             and not EntityHasTag(ent, "polymorphed_player")
             and not EntityHasTag(ent, "ew_peer")
@@ -46,10 +52,17 @@ function module.on_new_entity(arr)
                 local flag = f .. ":" .. lx .. ":" .. ly
                 ewext.notrack(ent)
                 request_flag_slow(flag, ent)
-            elseif seed ~= nil then
-                local flag = f .. ":" .. ComponentGetValue2(seed, "pos_x") .. ":" .. ComponentGetValue2(seed, "pos_y")
-                ewext.notrack(ent)
-                request_flag_slow(flag, ent)
+            elseif
+                seed ~= nil
+                and string.sub(f, 1, 46) ~= "data/entities/items/wands/wand_good/wand_good_"
+            then
+                local sx = ComponentGetValue2(seed, "pos_x")
+                local sy = ComponentGetValue2(seed, "pos_y")
+                if sx ~= 0 or sy ~= 0 then
+                    local flag = f .. ":" .. sx .. ":" .. sy
+                    ewext.notrack(ent)
+                    request_flag_slow(flag, ent)
+                end
             end
         end
     end

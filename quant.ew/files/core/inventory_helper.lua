@@ -115,7 +115,7 @@ function inventory_helper.get_item_data(player_data, fresh)
         local item_x, item_y = EntityGetTransform(item)
 
         local immortal = EntityGetFirstComponentIncludingDisabled(item, "LuaComponent", "ew_immortal")
-        if immortal ~= 0 then
+        if immortal ~= nil and immortal ~= 0 then
             EntityRemoveComponent(item, immortal)
         end
         local damage_component = EntityGetFirstComponentIncludingDisabled(item, "DamageModelComponent")
@@ -169,7 +169,7 @@ function inventory_helper.get_item_data(player_data, fresh)
         local item_x, item_y = EntityGetTransform(item)
 
         local immortal = EntityGetFirstComponentIncludingDisabled(item, "LuaComponent", "ew_immortal")
-        if immortal ~= 0 then
+        if immortal ~= nil and immortal ~= 0 then
             EntityRemoveComponent(item, immortal)
         end
         local damage_component = EntityGetFirstComponentIncludingDisabled(item, "DamageModelComponent")
@@ -221,8 +221,8 @@ local function pickup_item(entity, item)
 
     local wand_children = EntityGetAllChildren(item) or {}
 
-    for _, _ in ipairs(wand_children) do
-        EntitySetComponentsWithTagEnabled(item, "enabled_in_world", false)
+    for _, sub_item in ipairs(wand_children) do
+        EntitySetComponentsWithTagEnabled(sub_item, "enabled_in_world", false)
     end
 end
 
@@ -409,21 +409,24 @@ function inventory_helper.has_inventory_changed(player_data)
 
     local items = GameGetAllInventoryItems(player_data.entity) or {}
     for _, item in ipairs(items) do
-        if last_count ~= #items then
-            ensure_notify_component(item)
-            for _, child in ipairs(EntityGetAllChildren(item) or {}) do
-                ensure_notify_component(child)
-            end
-        end
         local item_comp = EntityGetFirstComponentIncludingDisabled(item, "ItemComponent")
         if item_comp ~= nil then
             local slot_x, slot_y = ComponentGetValue2(item_comp, "inventory_slot")
             inventory_hash = (inventory_hash * 19 + (item % 65000 + slot_x + slot_y)) % (math.pow(2, 20) - 1)
         end
     end
+    local changed = inventory_hash ~= prev_inventory
+    if changed or last_count ~= #items then
+        for _, item in ipairs(items) do
+            ensure_notify_component(item)
+            for _, child in ipairs(EntityGetAllChildren(item) or {}) do
+                ensure_notify_component(child)
+            end
+        end
+    end
     last_count = #items
     player_data.prev_inventory_hash = inventory_hash
-    return inventory_hash ~= prev_inventory
+    return changed
 end
 
 function inventory_helper.setup_inventory()

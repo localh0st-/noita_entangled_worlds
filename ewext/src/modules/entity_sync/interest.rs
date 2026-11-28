@@ -35,13 +35,23 @@ impl InterestTracker {
 
         let dist_sq = (rx - self.x).powi(2) + (ry - self.y).powi(2);
         if dist_sq < (radius as f64).powi(2) && self.interested_peers.insert(peer) {
-            self.added_any.push(peer);
+            // If the peer exited and re-entered in the same frame, cancel the
+            // pending lost_interest notification instead of sending both.
+            self.lost_interest.retain(|p| *p != peer);
+            if !self.added_any.contains(&peer) {
+                self.added_any.push(peer);
+            }
         }
 
         if dist_sq > ((radius as f64) + self.radius_hysteresis).powi(2)
             && self.interested_peers.remove(&peer)
         {
-            self.lost_interest.push(peer);
+            // Drop any same-frame added_any entry so we never send ExitedInterest
+            // followed by EntityInit to a peer that has already left range.
+            self.added_any.retain(|p| *p != peer);
+            if !self.lost_interest.contains(&peer) {
+                self.lost_interest.push(peer);
+            }
         }
     }
 
@@ -73,5 +83,54 @@ impl InterestTracker {
     pub(crate) fn reset_interest_for(&mut self, source: PeerId) {
         // No need to count peer as "lost_interest" in this case.
         self.interested_peers.remove(&source);
+        self.added_any.retain(|p| *p != source);
+        self.lost_interest.retain(|p| *p != source);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::WorldPos;
+
+    #[test]
+    fn same_frame_enter_then_exit_does_not_emit_entity_init() {
+        let mut tracker = InterestTracker::new(512.0);
+        tracker.set_center(0.0, 0.0);
+        let peer = PeerId(1);
+
+        tracker.handle_interest_request(
+            peer,
+            InterestRequest {
+                pos: WorldPos { x: 10, y: 10 },
+            },
+        );
+        tracker.handle_interest_request(
+            peer,
+            InterestRequest {
+                pos: WorldPos { x: 5000, y: 5000 },
+            },
+        );
+
+        assert!(!tracker.contains(peer));
+        assert!(tracker.got_any_new_interested().is_empty());
+        assert_eq!(tracker.drain_lost_interest(), vec![peer]);
+    }
+
+    #[test]
+    fn reset_interest_clears_pending_queues() {
+        let mut tracker = InterestTracker::new(512.0);
+        tracker.set_center(0.0, 0.0);
+        let peer = PeerId(2);
+
+        tracker.handle_interest_request(
+            peer,
+            InterestRequest {
+                pos: WorldPos { x: 0, y: 0 },
+            },
+        );
+        tracker.reset_interest_for(peer);
+        assert!(tracker.got_any_new_interested().is_empty());
+        assert!(tracker.drain_lost_interest().is_empty());
     }
 }

@@ -13,14 +13,14 @@ function rpc.charm(gid)
 end
 util.add_cross_call("ew_charm_sync", function(id)
     local gid
-    for _, v in ipairs(EntityGetComponent(id, "VariableStorageComponent") or {}) do
+    for _, v in ipairs(EntityGetComponentIncludingDisabled(id, "VariableStorageComponent") or {}) do
         if ComponentGetValue2(v, "name") == "ew_gid_lid" then
             gid = v
             break
         end
     end
     if gid ~= nil then
-        ewext.notrack(gid)
+        ewext.notrack(id)
         rpc.charm(ComponentGetValue2(gid, "value_string"))
     end
 end)

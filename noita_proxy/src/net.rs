@@ -499,11 +499,6 @@ impl NetManager {
                     }
                 }
             }
-            if let Some(ws) = &mut state.ms
-                && let Err(err) = ws.flush()
-            {
-                warn!("Websocket flush not ok: {err}");
-            }
             // Scoped so the locks are released before handling network events, which may kick.
             {
                 let mut to_kick = self.kick_list.lock().unwrap();
@@ -533,6 +528,10 @@ impl NetManager {
                     info!("player kicked: {}", peer);
                     state.try_ms_write(&ws_encode_proxy("leave", peer.as_hex()));
                     state.world.handle_peer_left(*peer);
+                    state.des.noita_disconnected(*peer);
+                    state.try_ms_write(&NoitaInbound::ProxyToDes(ProxyToDes::RemoveEntities(
+                        (*peer).into(),
+                    )));
                     self.send(*peer, &NetMsg::Kick, Reliability::Reliable);
                     self.broadcast(
                         &NetMsg::PeerDisconnected { id: *peer },
@@ -575,17 +574,24 @@ impl NetManager {
                     }
                 }
             }
+            // Run world.update() before draining emitted messages so newly
+            // entered chunks emit RequestAuthority on this tick instead of
+            // sitting queued for an extra 8ms sleep interval on clients.
+            state.world.update();
             for msg in state.world.get_emitted_msgs() {
                 self.do_message_request(msg)
             }
-            state.world.update();
 
-            let updates = state.world.get_noita_updates();
+            let (updates, ack_epoch) = state.world.get_noita_updates();
             for update in updates {
                 state.try_ms_write(&ws_encode_proxy_bin(0, &update));
             }
+            if let Some(epoch) = ack_epoch {
+                state.try_ms_write(&ws_encode_proxy("world_ack", epoch.to_string()));
+            }
 
             if state.had_a_disconnect {
+                state.world.on_noita_reconnected();
                 self.broadcast(&NetMsg::NoitaDisconnected, Reliability::Reliable);
                 if self.is_host() {
                     state.des.noita_disconnected(self.peer.my_id());
@@ -661,6 +667,14 @@ impl NetManager {
                     self.broadcast(&data, Reliability::Reliable)
                 }
             }
+            // Flush both the local Noita socket and remote peer connections
+            // after all messages for this tick have been written, before sleeping.
+            if let Some(ws) = &mut state.ms
+                && let Err(err) = ws.flush()
+            {
+                warn!("Websocket flush not ok: {err}");
+            }
+            self.peer.flush();
             // Don't do excessive busy-waiting;
             let min_update_time = Duration::from_millis(8);
             let elapsed = last_iter.elapsed();
@@ -903,8 +917,27 @@ impl NetManager {
                 if let Some(flag) = get_flags(flags) {
                     match flag {
                         FlagType::Normal(flag) => {
-                            let new = self.duplicate.load(Ordering::Relaxed)
-                                || state.flags.insert(flag.clone());
+                            let allowed = if let Some(rest) = flag.strip_prefix("wspwn_") {
+                                let mut parts = rest.rsplitn(3, '_');
+                                match (parts.next(), parts.next()) {
+                                    (Some(ys), Some(xs)) => {
+                                        match (xs.parse::<f64>(), ys.parse::<f64>()) {
+                                            (Ok(x), Ok(y)) => state.world.allow_wang_spawn(
+                                                src,
+                                                x.floor() as i32,
+                                                y.floor() as i32,
+                                            ),
+                                            _ => true,
+                                        }
+                                    }
+                                    _ => true,
+                                }
+                            } else {
+                                true
+                            };
+                            let new = allowed
+                                && (self.duplicate.load(Ordering::Relaxed)
+                                    || state.flags.insert(flag.clone()));
                             self.send(
                                 src,
                                 &NetMsg::RespondFlagNormal(flag, new),
@@ -1507,6 +1540,18 @@ impl NetManager {
                 state
                     .world
                     .cut_through_world_explosion(std::mem::take(&mut state.explosion_data));
+            }
+            Some("world_ack") => {
+                if let Some(epoch) = msg.next().and_then(|s| s.parse::<u64>().ok()) {
+                    state.world.handle_world_ack(epoch);
+                }
+            }
+            Some("resync_chunk") => {
+                let cx: Option<i32> = msg.next().and_then(|s| s.parse().ok());
+                let cy: Option<i32> = msg.next().and_then(|s| s.parse().ok());
+                if let (Some(cx), Some(cy)) = (cx, cy) {
+                    state.world.resync_chunk(ChunkCoord(cx, cy));
+                }
             }
             Some("flush") => self.peer.flush(),
             key => {

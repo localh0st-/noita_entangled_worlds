@@ -18,10 +18,12 @@ function net_handling.proxy.seed(_, value)
 end
 
 function net_handling.proxy.normal_flag(_, flag, new)
-    local coro = net_handling.pending_requests[flag]
-    if coro ~= nil then
-        coroutine.resume(coro, new == "true")
+    local waiters = net_handling.pending_requests[flag]
+    if waiters ~= nil then
         net_handling.pending_requests[flag] = nil
+        for i, coro in ipairs(waiters) do
+            coroutine.resume(coro, i == 1 and new == "true")
+        end
     end
 end
 
@@ -175,6 +177,9 @@ end
 
 function net_handling.mod.fire(peer_id, fire_data)
     local player_data = player_fns.peer_get_player_data(peer_id)
+    if player_data == nil then
+        return
+    end
     local entity = player_data.entity
     if not EntityGetIsAlive(entity) then
         return

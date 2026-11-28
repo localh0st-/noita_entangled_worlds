@@ -50,7 +50,9 @@ const _: () = assert!(size_of::<EncodedAreaHeader>() == 12);
 const _: () = assert!(size_of::<NoitaPixelRun>() == 5);
 
 /// `LIQUID_FLAG_STATIC` from `world.lua`'s cdef.
-const LIQUID_FLAG_STATIC: u8 = 1;
+pub(crate) const LIQUID_FLAG_STATIC: u8 = 1;
+/// `CELL_FLAG_BURNING` from `world.lua`'s cdef.
+pub(crate) const CELL_FLAG_BURNING: u8 = 2;
 
 /// Game functions needed to write cells, resolved by NoitaPatcher on the Lua
 /// side (`noitapatcher.nsew.world_ffi`) and passed to us as raw addresses.
@@ -421,7 +423,8 @@ impl ParticleWorldState {
                     let existing = unsafe { *ppixel };
                     if let Some(cell) = unsafe { existing.as_ref() } {
                         // Nobody knows how box2d pixels work; leave them alone.
-                        if Self::cell_type_of(cell) == Some(ntypes::CellType::Solid) {
+                        let existing_type = Self::cell_type_of(cell);
+                        if existing_type == Some(ntypes::CellType::Solid) {
                             break 'pixel;
                         }
                         current_material = self.material_id_of(cell);
@@ -430,6 +433,34 @@ impl ParticleWorldState {
                             unsafe {
                                 (fns.remove_cell)(grid_world, existing.cast(), x, y, false);
                             }
+                        } else if new_material != 0 {
+                            // Material matches, so keep the cell in place, but
+                            // still reconcile its burning and static flags so
+                            // ignition, extinguishing, and freezing propagate.
+                            let want_burning = (flags & CELL_FLAG_BURNING) != 0;
+                            let mut flag_changed = false;
+                            if cell.is_burning != want_burning {
+                                // SAFETY: `existing` is a live mutable cell in the grid.
+                                unsafe {
+                                    (*existing).is_burning = want_burning;
+                                }
+                                flag_changed = true;
+                            }
+                            if existing_type == Some(ntypes::CellType::Liquid) {
+                                let liquid = existing.cast::<ntypes::LiquidCell>();
+                                let want_static = (flags & LIQUID_FLAG_STATIC) != 0;
+                                // SAFETY: cell_type says this really is a LiquidCell.
+                                unsafe {
+                                    if (*liquid).is_static != want_static {
+                                        (*liquid).is_static = want_static;
+                                        flag_changed = true;
+                                    }
+                                }
+                            }
+                            if flag_changed {
+                                written += 1;
+                            }
+                            break 'pixel;
                         }
                     }
 
@@ -454,16 +485,22 @@ impl ParticleWorldState {
                     }
 
                     // SAFETY: just constructed by the game.
-                    if let Some(cell) = unsafe { pixel.as_ref() }
-                        && Self::cell_type_of(cell) == Some(ntypes::CellType::Liquid)
-                    {
-                        // LiquidCell begins with a Cell, so this reinterpret is
-                        // the documented prefix relationship, not a punning.
-                        let liquid = pixel.cast::<ntypes::LiquidCell>();
-                        // SAFETY: cell_type says this really is a LiquidCell.
+                    if let Some(cell) = unsafe { pixel.as_ref() } {
+                        let cell_type = Self::cell_type_of(cell);
+                        // SAFETY: `pixel` was just constructed and is exclusively owned here;
+                        // `cell` is not used after this point.
                         unsafe {
-                            (*liquid).is_static =
-                                (flags & LIQUID_FLAG_STATIC) == LIQUID_FLAG_STATIC;
+                            (*pixel).is_burning = (flags & CELL_FLAG_BURNING) != 0;
+                        }
+                        if cell_type == Some(ntypes::CellType::Liquid) {
+                            // LiquidCell begins with a Cell, so this reinterpret is
+                            // the documented prefix relationship, not a punning.
+                            let liquid = pixel.cast::<ntypes::LiquidCell>();
+                            // SAFETY: cell_type says this really is a LiquidCell.
+                            unsafe {
+                                (*liquid).is_static =
+                                    (flags & LIQUID_FLAG_STATIC) == LIQUID_FLAG_STATIC;
+                            }
                         }
                     }
 

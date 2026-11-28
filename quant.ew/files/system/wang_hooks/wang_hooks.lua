@@ -156,10 +156,15 @@ local wang_scripts = ModTextFileGetContent("data/scripts/wang_scripts.csv")
 local function patch_file(filename)
     --print("Patching", filename)
     local content = ModTextFileGetContent(filename)
+    if string.sub(content, 1, 3) == "\239\187\191" then
+        content = string.sub(content, 4)
+    end
     current_file = filename
-    -- A textbook example of how to NOT use regular expressions.
-    content = string.gsub(content, 'RegisterSpawnFunction[(][ ]?(.-), "(.-)"[ ]?[)]', patch_fn)
-    content = content .. "\n" .. 'EW_CURRENT_FILE="' .. filename .. '"\n'
+    -- Match RegisterSpawnFunction with arbitrary whitespace and either quote style.
+    content = string.gsub(content, 'RegisterSpawnFunction%(%s*(.-)%s*,%s*["\'](.-)["\']%s*%)', patch_fn)
+    -- Set EW_CURRENT_FILE once for the outermost biome script so nested dofile()s
+    -- (e.g. biome_scripts.lua, temples_common.lua) cannot clobber it.
+    content = "EW_CURRENT_FILE = EW_CURRENT_FILE or " .. string.format("%q", filename) .. "\n" .. content
     -- .. "dofile_once('mods/quant.ew/files/system/wang_hooks/synced_pixel_scenes.lua')\n"
 
     for val in string.gmatch(wang_scripts, "ew_detour_(.-),") do
@@ -231,22 +236,24 @@ local function run_spawn_fn(file, fn, x, y, w, h, is_open_path)
     if is_open_path then
         is_open_str = "true"
     end
+    local w_str = w ~= nil and tostring(w) or "nil"
+    local h_str = h ~= nil and tostring(h) or "nil"
 
     util.run_in_new_context(
         "function RegisterSpawnFunction(...) end\n"
             .. "dofile_once('"
             .. file
             .. "')\n"
-            -- .. "print("..x..","..y..","..w..","..h..",'"..is_open_str.."')\n"
+            -- .. "print("..x..","..y..","..w_str..","..h_str..",'"..is_open_str.."')\n"
             .. fn
             .. "("
             .. x
             .. ","
             .. y
             .. ","
-            .. w
+            .. w_str
             .. ","
-            .. h
+            .. h_str
             .. ","
             .. is_open_str
             .. ")\n"
@@ -259,6 +266,15 @@ local function run_spawn_fn_if_uniq(file, fn, x, y, w, h, is_open_path)
     async(function()
         local flag = "wspwn_" .. fn .. "_" .. x .. "_" .. y
         if uniq_flags.request_flag(flag) then
+            -- Wait briefly for the terrain beneath the spawn point to finish
+            -- streaming in so shop shelves (LoadPixelScene) and newly spawned
+            -- spells/wands do not land in an unloaded void.
+            local rx = fn == "spawn_all_shopitems" and (x + 256) or (x + 16)
+            local tries = 0
+            while tries < 60 and not DoesWorldExistAt(x - 16, y - 32, rx, y + 64) do
+                wait(1)
+                tries = tries + 1
+            end
             run_spawn_fn(file, fn, x, y, w, h, is_open_path)
         end
     end)

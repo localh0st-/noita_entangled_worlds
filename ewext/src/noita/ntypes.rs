@@ -44,7 +44,7 @@ pub(crate) struct Cell {
 
     hp: i32,
     unknown1: [u8; 8],
-    is_burning: bool,
+    pub(crate) is_burning: bool,
     unknown2: [u8; 3],
     material_ptr: *const CellData,
 }

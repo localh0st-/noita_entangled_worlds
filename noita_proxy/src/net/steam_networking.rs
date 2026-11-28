@@ -255,15 +255,16 @@ impl Connections {
                         .ok();
                 }
                 ListenSocketEvent::Connected(event) => {
-                    if let Some(mut connection) = event
-                        .remote()
-                        .steam_id()
-                        .and_then(|x| self.peers.get_mut(&x))
-                    {
+                    if let Some(steam_id) = event.remote().steam_id() {
                         info!("Peer {:?} got connected event", event.remote());
                         let taken_connection = event.take_connection();
                         taken_connection.set_poll_group(&self.poll_group.lock().unwrap());
-                        *connection = ConnectionState::NetConnectionPending(taken_connection);
+                        // Insert even if PeerConnectedToLobby hasn't been processed yet so
+                        // we don't drop an already-accepted P2P connection on lobby join races.
+                        self.peers.insert(
+                            steam_id,
+                            ConnectionState::NetConnectionPending(taken_connection),
+                        );
                     }
                 }
                 ListenSocketEvent::Disconnected(event) => {
@@ -353,7 +354,7 @@ impl Connections {
             }
         }
         for peer_id in pending_reconnect {
-            self.connect(peer_id);
+            self.reconnect(peer_id);
         }
 
         all_connected
@@ -366,6 +367,20 @@ impl Connections {
     }
 
     fn connect(&self, peer: SteamId) {
+        if peer > self.my_id {
+            // Do not clobber an incoming connection that poll_listener already accepted
+            // before PeerConnectedToLobby was processed.
+            if self.peers.contains_key(&peer) {
+                return;
+            }
+            info!("Awaiting incoming connection from {:?}", peer);
+            self.peers.insert(peer, ConnectionState::AwaitingIncoming);
+        } else {
+            self.reconnect(peer);
+        }
+    }
+
+    fn reconnect(&self, peer: SteamId) {
         let networking_sockets = self.client.networking_sockets();
         let peer_identity = NetworkingIdentity::new_steam_id(peer);
         if peer > self.my_id {
@@ -398,7 +413,10 @@ impl Connections {
         msg: &[u8],
     ) -> Result<(), SteamError> {
         if reliability == Reliability::Unreliable {
-            return self.send_now(peer, SendFlags::UNRELIABLE, msg);
+            return match self.send_now(peer, SendFlags::UNRELIABLE, msg) {
+                Err(SteamError::NoConnection) => Ok(()),
+                res => res,
+            };
         }
         let mut backlogs = self.backlogs.lock().unwrap();
         // Don't overtake anything already waiting.
@@ -413,6 +431,15 @@ impl Connections {
                     peer
                 );
                 backlogs.insert(peer, SendBacklog::new(msg.to_vec(), Instant::now()));
+                Ok(())
+            }
+            Err(SteamError::NoConnection) => {
+                // Peer is in AwaitingIncoming or NetConnectionPending (connecting or reconnecting):
+                // hold reliable messages (e.g. ListenRequest on 3+ player join) until connected
+                // rather than silently dropping them and wedging chunk state.
+                let mut backlog = SendBacklog::new(msg.to_vec(), Instant::now());
+                backlog.last_error = Some(SteamError::NoConnection);
+                backlogs.insert(peer, backlog);
                 Ok(())
             }
             res => res,
@@ -481,9 +508,7 @@ impl Connections {
                 connection.send_message(msg, send_flags)?;
                 Ok(())
             } else {
-                // TODO: Not exactly the right thing to do, but this can only happen before we properly connected, so it's probably fine..?
-                // Might result in a packet loss in case we ever go reconnecting.
-                Ok(())
+                Err(SteamError::NoConnection)
             }
         } else {
             Err(SteamError::InvalidSteamID)
@@ -693,6 +718,12 @@ impl SteamPeer {
             }
         }
 
+        let mut fully_connected = self.connections.connected.lock().unwrap();
+        for steam_id in fully_connected.iter() {
+            returned_events.push(OmniNetworkEvent::PeerConnected((*steam_id).into()))
+        }
+        fully_connected.clear();
+
         let messages = self.connections.recv();
         for message in messages {
             let steam_id = message
@@ -704,11 +735,6 @@ impl SteamPeer {
                 data: message.data().to_vec(), // TODO eliminate clone here.
             })
         }
-        let mut fully_connected = self.connections.connected.lock().unwrap();
-        for steam_id in fully_connected.iter() {
-            returned_events.push(OmniNetworkEvent::PeerConnected((*steam_id).into()))
-        }
-        fully_connected.clear();
 
         returned_events
     }

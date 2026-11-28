@@ -16,6 +16,7 @@ enum ENCODE_CONST {
     PIXEL_RUN_MAX = 16385,
 
     LIQUID_FLAG_STATIC = 1,
+    CELL_FLAG_BURNING = 2,
 };
 
 struct __attribute__ ((__packed__)) EncodedAreaHeader {
@@ -260,6 +261,13 @@ function world.decode(grid_world, header, pixel_runs)
 
                     if new_material ~= current_material then
                         world_ffi.remove_cell(grid_world, pixel, x, y, false)
+                    elseif new_material ~= 0 then
+                        pixel.is_burning = bit.band(flags, C.CELL_FLAG_BURNING) == C.CELL_FLAG_BURNING
+                        if cell_type == C.CELL_TYPE_LIQUID then
+                            local liquid_cell = ffi.cast(pliquid_cell, pixel)
+                            liquid_cell.is_static = bit.band(flags, C.LIQUID_FLAG_STATIC) == C.LIQUID_FLAG_STATIC
+                        end
+                        goto next_pixel
                     end
                 end
 
@@ -280,11 +288,12 @@ function world.decode(grid_world, header, pixel_runs)
                         goto next_pixel
                     end
 
+                    pixel.is_burning = bit.band(flags, C.CELL_FLAG_BURNING) == C.CELL_FLAG_BURNING
                     local cell_type = pixel.vtable.get_cell_type(pixel)
 
                     if cell_type == C.CELL_TYPE_LIQUID then
                         local liquid_cell = ffi.cast(pliquid_cell, pixel)
-                        liquid_cell.is_static = bit.band(flags, C.CELL_TYPE_LIQUID) == C.LIQUID_FLAG_STATIC
+                        liquid_cell.is_static = bit.band(flags, C.LIQUID_FLAG_STATIC) == C.LIQUID_FLAG_STATIC
                     end
 
                     ppixel[0] = pixel

@@ -410,13 +410,13 @@ impl LocalDiffModelTracker {
         }
 
         let (x, y, r, sx, sy) = entity.transform()?;
-        let should_send_position = if let Some(com) =
-            handle.try_get_first_component::<ItemComponent>(ComponentTag::None)
-        {
-            !com.play_hover_animation()?
-        } else {
-            true
-        };
+        let hover_anim = handle
+            .try_get_first_component::<ItemComponent>(ComponentTag::None)
+            .map(|com| com.play_hover_animation())
+            .transpose()?
+            .unwrap_or(false);
+        let displaced_far = (x as f32 - info.x).powi(2) + (y as f32 - info.y).powi(2) > 36.0;
+        let should_send_position = !hover_anim || displaced_far;
 
         if should_send_position {
             (info.x, info.y) = (x as f32, y as f32);
@@ -978,6 +978,17 @@ impl LocalDiffModel {
         if let Some(lua) = handle.get_var(const { VarName::from_str("ew_gid_lid") }) {
             handle.remove_component(lua)?;
         }
+        // Similarly, if on_new_entity already held this item over ungenerated or
+        // distant terrain while it waited in `to_track`, restore its physics
+        // state before serializing so peers spawn clean data, then re-hold below.
+        if let Some(var) = handle.get_var(const { VarName::from_str("ew_no_ground") }) {
+            if let Some(physics) =
+                entity.try_get_first_component_including_disabled::<SimplePhysicsComponent>(None)?
+            {
+                entity.set_component_enabled(*physics, true)?;
+            }
+            handle.remove_component(var)?;
+        }
 
         let entity_kind = classify_entity(entity)?;
         let spawn_info = match entity_kind {
@@ -1434,22 +1445,24 @@ impl LocalDiffModel {
                         &mut had_any_delta,
                         lid,
                     );
-                    diff(
-                        &(current.x, current.y),
-                        &mut (last.x, last.y),
-                        || EntityUpdate::SetPosition(current.x, current.y),
-                        &mut self.update_buffer,
-                        &mut had_any_delta,
-                        lid,
-                    );
-                    diff(
-                        &(current.vx, current.vy),
-                        &mut (last.vx, last.vy),
-                        || EntityUpdate::SetVelocity(current.vx, current.vy),
-                        &mut self.update_buffer,
-                        &mut had_any_delta,
-                        lid,
-                    );
+                    if (current.x, current.y) != (last.x, last.y) {
+                        if !had_any_delta {
+                            had_any_delta = true;
+                            self.update_buffer.push(EntityUpdate::CurrentEntity(lid));
+                        }
+                        self.update_buffer
+                            .push(EntityUpdate::SetPosition(current.x, current.y));
+                        (last.x, last.y) = (current.x, current.y);
+                    }
+                    if (current.vx, current.vy) != (last.vx, last.vy) {
+                        if !had_any_delta {
+                            had_any_delta = true;
+                            self.update_buffer.push(EntityUpdate::CurrentEntity(lid));
+                        }
+                        self.update_buffer
+                            .push(EntityUpdate::SetVelocity(current.vx, current.vy));
+                        (last.vx, last.vy) = (current.vx, current.vy);
+                    }
                     diff(
                         &current.hp,
                         &mut last.hp,
@@ -1900,28 +1913,34 @@ impl RemoteDiffModel {
                 ent.remove_component(*limb)?
             };
         }
-        let m = *ctx.fps_by_player.get(&self.peer_id).unwrap_or(&60) as f32
-            / *ctx.fps_by_player.get(&my_peer_id()).unwrap_or(&60) as f32;
+        let peer_fps = *ctx.fps_by_player.get(&self.peer_id).unwrap_or(&60);
+        let my_fps = *ctx.fps_by_player.get(&my_peer_id()).unwrap_or(&60);
+        let m = if peer_fps > 0 && my_fps > 0 {
+            peer_fps as f32 / my_fps as f32
+        } else {
+            1.0
+        };
         let (vx, vy) = (entity_info.vx * m, entity_info.vy * m);
         if entity_info.phys.is_empty()
             || (entity_info.is_enabled
                 && handle.has_tag(const { CachedTag::from_tag("boss_centipede") }))
         {
-            let should_send_position = if let Some(com) =
-                handle.try_get_first_component::<ItemComponent>(ComponentTag::None)
-            {
-                !com.play_hover_animation()?
+            let item_comp = handle.try_get_first_component::<ItemComponent>(ComponentTag::None);
+            let hover_anim = item_comp
+                .map(|com| com.play_hover_animation())
+                .transpose()?
+                .unwrap_or(false);
+            let should_send_rotation = if let Some(com) = item_comp {
+                !com.play_spinning_animation()? || hover_anim
             } else {
                 true
             };
+            let (cur_x, cur_y) = entity.position()?;
+            let drifted_far = (cur_x as f32 - entity_info.x).powi(2)
+                + (cur_y as f32 - entity_info.y).powi(2)
+                > 36.0;
+            let should_send_position = !hover_anim || drifted_far;
 
-            let should_send_rotation = if let Some(com) =
-                handle.try_get_first_component::<ItemComponent>(ComponentTag::None)
-            {
-                !com.play_spinning_animation()? || com.play_hover_animation()?
-            } else {
-                true
-            };
             if should_send_rotation && should_send_position {
                 entity.set_position(
                     entity_info.x as f64,
@@ -1931,8 +1950,13 @@ impl RemoteDiffModel {
             } else if should_send_position {
                 entity.set_position(entity_info.x as f64, entity_info.y as f64, None)?;
             } else if should_send_rotation {
-                let (x, y) = entity.position()?;
-                entity.set_position(x, y, Some(entity_info.r as f64))?;
+                entity.set_position(cur_x, cur_y, Some(entity_info.r as f64))?;
+            }
+            if hover_anim
+                && drifted_far
+                && let Some(com) = item_comp
+            {
+                com.set_spawn_pos((entity_info.x, entity_info.y))?;
             }
             if let Some(worm) =
                 handle.try_get_first_component::<BossDragonComponent>(ComponentTag::None)
@@ -1979,7 +2003,7 @@ impl RemoteDiffModel {
                     "hp sync",
                     None,
                 )?;
-                if old != 0.0 {
+                if old != 1.0 {
                     damage.object_set_value("damage_multipliers", "curse", old)?
                 }
                 damage.set_hp(entity_info.hp as f64)?;
@@ -1988,7 +2012,7 @@ impl RemoteDiffModel {
                     damage.set_hp(f32::MIN_POSITIVE as f64)?;
                 }
                 let old = damage.object_get_value::<f64>("damage_multipliers", "healing")?;
-                if old != 0.0 {
+                if old != 1.0 {
                     damage.object_set_value("damage_multipliers", "healing", 1.0)?
                 }
                 entity.inflict_damage(
@@ -1997,7 +2021,7 @@ impl RemoteDiffModel {
                     "hp sync",
                     None,
                 )?;
-                if old != 0.0 {
+                if old != 1.0 {
                     damage.object_set_value("damage_multipliers", "healing", old)?
                 }
                 damage.set_hp(entity_info.hp as f64)?;
@@ -2025,12 +2049,10 @@ impl RemoteDiffModel {
         if let Some(cost) = handle.try_get_first_component::<ItemCostComponent>(ComponentTag::None)
         {
             cost.set_cost(entity_info.cost)?;
-            if entity_info.cost == 0 {
-                handle.set_components_with_tag_enabled(
-                    const { ComponentTag::from_str("shop_cost") },
-                    false,
-                )?;
-            }
+            handle.set_components_with_tag_enabled(
+                const { ComponentTag::from_str("shop_cost") },
+                entity_info.cost != 0,
+            )?;
         }
 
         entity.set_game_effects(&entity_info.game_effects)?;
@@ -2235,20 +2257,23 @@ impl RemoteDiffModel {
                             || (entity_info.is_enabled
                                 && handle.has_tag(const { CachedTag::from_tag("boss_centipede") }))
                         {
-                            let should_send_position = if let Some(com) =
-                                handle.try_get_first_component::<ItemComponent>(ComponentTag::None)
-                            {
-                                !com.play_hover_animation()?
+                            let item_comp =
+                                handle.try_get_first_component::<ItemComponent>(ComponentTag::None);
+                            let hover_anim = item_comp
+                                .map(|com| com.play_hover_animation())
+                                .transpose()?
+                                .unwrap_or(false);
+                            let should_send_rotation = if let Some(com) = item_comp {
+                                !com.play_spinning_animation()? || hover_anim
                             } else {
                                 true
                             };
-                            let should_send_rotation = if let Some(com) =
-                                handle.try_get_first_component::<ItemComponent>(ComponentTag::None)
-                            {
-                                !com.play_spinning_animation()? || com.play_hover_animation()?
-                            } else {
-                                true
-                            };
+                            let (cur_x, cur_y) = entity.position()?;
+                            let drifted_far = (cur_x as f32 - entity_info.x).powi(2)
+                                + (cur_y as f32 - entity_info.y).powi(2)
+                                > 36.0;
+                            let should_send_position = !hover_anim || drifted_far;
+
                             if should_send_rotation && should_send_position {
                                 entity.set_position(
                                     entity_info.x as f64,
@@ -2262,8 +2287,13 @@ impl RemoteDiffModel {
                                     None,
                                 )?;
                             } else if should_send_rotation {
-                                let (x, y) = entity.position()?;
-                                entity.set_position(x, y, Some(entity_info.r as f64))?;
+                                entity.set_position(cur_x, cur_y, Some(entity_info.r as f64))?;
+                            }
+                            if hover_anim
+                                && drifted_far
+                                && let Some(com) = item_comp
+                            {
+                                com.set_spawn_pos((entity_info.x, entity_info.y))?;
                             }
                         }
                         // The point of keeping this branch cheap is that it still
@@ -2318,6 +2348,11 @@ impl RemoteDiffModel {
         for lid in to_remove {
             self.grab_request.push(lid);
             self.entity_infos.remove(&lid);
+            // Stop tracking the picked-up entity immediately so a concurrent
+            // RemoveEntity / ExitedInterest / RemoveEntities from the previous
+            // owner cannot kill the item while it sits inside our inventory.
+            self.tracked.remove_by_left(&lid);
+            self.lid_to_gid.remove(&lid);
         }
         Ok((end.unwrap_or(0), tmr.elapsed().as_micros() > budget_us))
     }
@@ -2464,6 +2499,9 @@ impl RemoteDiffModel {
 
     pub(crate) fn spawn_projectiles(&self, projectiles: &[ProjectileFired]) {
         for projectile in projectiles {
+            let Some(&shooter_entity) = self.tracked.get_by_left(&projectile.shooter_lid) else {
+                continue;
+            };
             let Ok(deserialized) = deserialize_entity(
                 &projectile.serialized,
                 projectile.position.0,
@@ -2472,9 +2510,7 @@ impl RemoteDiffModel {
                 game_print("uhh something went wrong when spawning projectile: deserialize");
                 continue;
             };
-            let Some(&shooter_entity) = self.tracked.get_by_left(&projectile.shooter_lid) else {
-                continue;
-            };
+            let _ = deserialized.add_tag("ew_no_enemy_sync");
 
             let _ = shooter_entity.shoot_projectile(
                 projectile.position.0 as f64,
@@ -2706,6 +2742,26 @@ pub fn init_remote_entity(
         var.set_value_bool(false)?;
     }
 
+    // Remote items are positioned by their owner; disable local SimplePhysicsComponent
+    // so wands and spells never fall through ungenerated chunks or missing shelves
+    // (e.g. shop_second_row.png) on non-owner clients. Noita re-enables enabled_in_world
+    // components automatically if a player picks up and later drops the item.
+    if handle
+        .try_get_first_component_including_disabled::<ItemComponent>(ComponentTag::None)
+        .is_some()
+    {
+        if let Some(physics) =
+            entity.try_get_first_component_including_disabled::<SimplePhysicsComponent>(None)?
+        {
+            entity.set_component_enabled(*physics, false)?;
+        }
+        if let Some(vel) =
+            entity.try_get_first_component_including_disabled::<VelocityComponent>(None)?
+        {
+            vel.set_m_velocity((0.0, 0.0))?;
+        }
+    }
+
     if handle
         .try_get_first_component_including_disabled::<PhysicsBodyComponent>(ComponentTag::None)
         .is_none()
@@ -2734,30 +2790,65 @@ pub fn init_remote_entity(
 /// by itself when the item is dropped from an inventory. `ew_no_ground` marks
 /// items we disabled it on, so one that was already disabled - like a wand
 /// placed by EZWand - is left alone once the world shows up.
-fn hold_over_ungenerated_world(handle: &mut EntityHandle, x: f64, y: f64) -> eyre::Result<()> {
+pub(crate) fn hold_over_ungenerated_world(
+    handle: &mut EntityHandle,
+    x: f64,
+    y: f64,
+) -> eyre::Result<()> {
+    let entity = handle.entity();
     let held = handle.get_var(const { VarName::from_str("ew_no_ground") });
+    // Check 64px below the item as well, since hovering shop spells/wands spawn
+    // above the floor/shelf and may straddle a 512px chunk seam.
     let has_world = does_world_exist_at(
-        (x - 4.0) as i32,
-        (y - 4.0) as i32,
-        (x + 4.0) as i32,
-        (y + 8.0) as i32,
+        (x - 16.0) as i32,
+        (y - 16.0) as i32,
+        (x + 16.0) as i32,
+        (y + 64.0) as i32,
     )?;
-    match (has_world, held) {
+    // DES grants authority at 512px (4 chunks), which can outpace world_sync
+    // (e.g. before shop_second_row.png or another player's pedestal chunk has
+    // arrived). Keep SimplePhysicsComponent held until the item is also inside
+    // our synced inner camera window (closer for unpurchased shop items).
+    let is_unpurchased_shop_item = handle
+        .try_get_first_component::<ItemCostComponent>(ComponentTag::None)
+        .and_then(|c| c.cost().ok())
+        .unwrap_or(0)
+        > 0;
+    let max_sync_dist: f32 = if is_unpurchased_shop_item {
+        240.0
+    } else {
+        320.0
+    };
+    let (cx, cy) = handle.camera_pos();
+    let dist_sq = ((cx - x) as f32).powi(2) + ((cy - y) as f32).powi(2);
+    let can_simulate = has_world && dist_sq <= max_sync_dist * max_sync_dist;
+
+    match (can_simulate, held) {
         (false, None) => {
-            if let Some(physics) =
-                handle.try_get_first_component::<SimplePhysicsComponent>(ComponentTag::None)
-            {
-                handle.set_component_enabled(physics, false)?;
+            // Query live enabled state directly from Noita rather than the
+            // EntityManager cache, which can be stale after Lua toggles.
+            if let Some(physics) = entity.try_get_first_component::<SimplePhysicsComponent>(None)? {
+                entity.set_component_enabled(*physics, false)?;
+                if let Some(vel) =
+                    entity.try_get_first_component_including_disabled::<VelocityComponent>(None)?
+                {
+                    vel.set_m_velocity((0.0, 0.0))?;
+                }
                 handle.get_var_or_default(const { VarName::from_str("ew_no_ground") })?;
             }
         }
-        (true, Some(var)) => {
-            if let Some(physics) = handle
-                .try_get_first_component_including_disabled::<SimplePhysicsComponent>(
-                    ComponentTag::None,
-                )
+        (false, Some(_)) => {
+            if let Some(vel) =
+                entity.try_get_first_component_including_disabled::<VelocityComponent>(None)?
             {
-                handle.set_component_enabled(physics, true)?;
+                vel.set_m_velocity((0.0, 0.0))?;
+            }
+        }
+        (true, Some(var)) => {
+            if let Some(physics) =
+                entity.try_get_first_component_including_disabled::<SimplePhysicsComponent>(None)?
+            {
+                entity.set_component_enabled(*physics, true)?;
             }
             handle.remove_component(var)?;
         }
