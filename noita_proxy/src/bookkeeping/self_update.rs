@@ -36,6 +36,7 @@ pub struct SelfUpdateManager {
     latest_check: Promise<Option<VersionCheckResult>>,
     pub request_update: bool,
     state: State,
+    startup_exe: Option<PathBuf>,
 }
 
 impl Default for SelfUpdateManager {
@@ -46,6 +47,8 @@ impl Default for SelfUpdateManager {
 
 impl SelfUpdateManager {
     pub fn new() -> Self {
+        cleanup_old_update_files();
+        let startup_exe = std::env::current_exe().ok();
         let latest_check = Promise::spawn_thread("version check", || {
             let client = Client::new();
             get_latest_release(&client)
@@ -61,6 +64,7 @@ impl SelfUpdateManager {
             latest_check,
             request_update: false,
             state: State::Initial,
+            startup_exe,
         }
     }
 
@@ -112,9 +116,10 @@ impl SelfUpdateManager {
                     match downloader.ready() {
                         Some(Ok(_)) => {
                             let path = downloader.path().to_path_buf();
+                            let target_exe = self.startup_exe.clone();
                             let promise: Promise<Result<(), ReleasesError>> =
                                 Promise::spawn_thread("unpack", move || {
-                                    extract_and_remove_zip(path)
+                                    extract_and_remove_zip(path, target_exe)
                                 });
                             self.state = State::Unpack(promise);
                         }
@@ -137,7 +142,14 @@ impl SelfUpdateManager {
             State::Unpack(promise) => match promise.ready() {
                 Some(Ok(_)) => {
                     ui.label(tr("selfupdate_updated"));
-                    let _ = SelfRestarter::new().and_then(|mut r| r.restart());
+                    let restarter = self
+                        .startup_exe
+                        .clone()
+                        .map(SelfRestarter::with_exe)
+                        .or_else(|| SelfRestarter::new().ok());
+                    if let Some(mut r) = restarter {
+                        let _ = r.restart();
+                    }
                 }
                 Some(Err(err)) => {
                     ui.label(format!("Could not update proxy: {err}"));
@@ -188,6 +200,22 @@ fn steam_lib_name() -> &'static str {
     }
 }
 
+fn old_exe_path(exe_path: &Path) -> PathBuf {
+    let mut os = exe_path.as_os_str().to_os_string();
+    os.push(".old");
+    PathBuf::from(os)
+}
+
+fn cleanup_old_update_files() {
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let _ = fs::remove_file(old_exe_path(&exe_path));
+    if let Some(exe_dir) = exe_path.parent() {
+        let _ = fs::remove_file(exe_dir.join(format!("{}.tmp", steam_lib_name())));
+    }
+}
+
 fn proxy_downloader_for(download_path: PathBuf) -> Result<Downloader, ReleasesError> {
     let client = Client::builder().timeout(None).build()?;
     get_latest_release(&client)
@@ -196,39 +224,59 @@ fn proxy_downloader_for(download_path: PathBuf) -> Result<Downloader, ReleasesEr
         .and_then(|asset| asset.download(&client, &download_path))
 }
 
-fn extract_and_remove_zip(zip_file: PathBuf) -> Result<(), ReleasesError> {
+fn extract_and_remove_zip(
+    zip_file: PathBuf,
+    startup_exe: Option<PathBuf>,
+) -> Result<(), ReleasesError> {
     let reader = File::open(&zip_file)?;
-    let exe_path = std::env::current_exe()?;
-    let current = std::env::current_dir()?;
-    if let Some(exe_dir) = exe_path.parent() {
-        std::env::set_current_dir(exe_dir)?;
-    } else {
-        Err(eyre::eyre!("exe does not have a parent"))?
-    }
-    let extract_to = Path::new("tmp.exec");
+    let exe_path = match startup_exe {
+        Some(path) => path,
+        None => std::env::current_exe()?,
+    };
+    let exe_dir = exe_path
+        .parent()
+        .ok_or_else(|| eyre::eyre!("exe does not have a parent"))?;
+    let extract_to = exe_dir.join("tmp.exec");
     let bin_name = proxy_bin_name();
     let mut zip = zip::ZipArchive::new(reader)?;
     info!("Extracting zip file");
     {
         let mut src = zip.by_name(bin_name)?;
-        let mut dst = File::create(extract_to)?;
+        let mut dst = File::create(&extract_to)?;
         io::copy(&mut src, &mut dst)?;
     }
+    if let Ok(meta) = fs::metadata(&exe_path) {
+        let _ = fs::set_permissions(&extract_to, meta.permissions());
+    }
+
     let lib_name = steam_lib_name();
-    let extract_lib_to = Path::new("tmp.lib");
+    let extract_lib_to = exe_dir.join("tmp.lib");
+    let target_lib = exe_dir.join(lib_name);
+    let old_lib = exe_dir.join(format!("{lib_name}.tmp"));
     {
         let mut src = zip.by_name(lib_name)?;
-        let mut dst = File::create(extract_lib_to)?;
+        let mut dst = File::create(&extract_lib_to)?;
         io::copy(&mut src, &mut dst)?;
-        fs::rename(lib_name, format!("{lib_name}.tmp"))?;
-        fs::rename(extract_lib_to, lib_name)?;
+        let _ = fs::remove_file(&old_lib);
+        if target_lib.exists() {
+            fs::rename(&target_lib, &old_lib)?;
+        }
+        fs::rename(&extract_lib_to, &target_lib)?;
     }
 
-    self_replace::self_replace(extract_to)?;
+    let old_exe = old_exe_path(&exe_path);
+    let _ = fs::remove_file(&old_exe);
+    fs::rename(&exe_path, &old_exe)?;
+    if let Err(err) = fs::rename(&extract_to, &exe_path) {
+        let _ = fs::rename(&old_exe, &exe_path);
+        return Err(err.into());
+    }
+    if !cfg!(windows) {
+        let _ = fs::remove_file(&old_exe);
+    }
 
     info!("Zip file extracted");
-    fs::remove_file(extract_to).ok();
-    std::env::set_current_dir(current)?;
-    fs::remove_file(&zip_file).ok();
+    let _ = fs::remove_file(&extract_to);
+    let _ = fs::remove_file(&zip_file);
     Ok(())
 }

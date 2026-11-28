@@ -1,6 +1,7 @@
 use std::{
     convert::Infallible,
     io,
+    path::PathBuf,
     process::{Command, exit},
 };
 
@@ -14,8 +15,13 @@ impl SelfRestarter {
     pub fn new() -> io::Result<Self> {
         // Hopefully fine to restart ourselves?
         let exe_path = std::env::current_exe()?;
-        let command = Command::new(exe_path);
-        Ok(Self { command })
+        Ok(Self::with_exe(exe_path))
+    }
+
+    pub fn with_exe(exe_path: PathBuf) -> Self {
+        Self {
+            command: Command::new(exe_path),
+        }
     }
 
     pub fn override_lobby_kind(&mut self, lobby_mode: LobbyKind) -> &mut Self {
