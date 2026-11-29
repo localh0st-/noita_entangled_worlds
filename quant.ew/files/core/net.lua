@@ -112,11 +112,18 @@ local function handle_message(msg)
     if string.byte(msg, 1, 1) == 2 then
         local msg_l = string.sub(msg, 2)
         local res = string_split(msg_l, " ")
+        local value2 = res[3]
+        if res[1] == "proxy_opt" and res[2] ~= nil then
+            local val_start = string.find(msg_l, " ", #res[1] + 2, true)
+            if val_start ~= nil then
+                value2 = string.sub(msg_l, val_start + 1)
+            end
+        end
         msg_decoded = {
             kind = "proxy",
             key = res[1],
             value = res[2],
-            value2 = res[3],
+            value2 = value2,
         }
     elseif string.byte(msg, 1, 1) == 1 then
         local peer_id_b = { string.byte(msg, 2, 2 + 8 - 1) }

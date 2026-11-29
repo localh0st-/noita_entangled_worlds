@@ -1178,21 +1178,20 @@ impl NetManager {
                 settings.health_per_player.unwrap_or(def.health_per_player),
             );
         }
+        let sanitize_csv = |raw: String| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
         let lst = settings.clone();
-        state.try_ws_write_option(
-            "perk_ban_list",
-            lst.perk_ban_list.unwrap_or(def.perk_ban_list).as_str(),
-        );
-        state.try_ws_write_option(
-            "spell_ban_list",
-            lst.spell_ban_list.unwrap_or(def.spell_ban_list).as_str(),
-        );
-        state.try_ws_write_option(
-            "disabled_globals",
-            lst.disabled_globals
-                .unwrap_or(def.disabled_globals)
-                .as_str(),
-        );
+        let perk_ban_list = sanitize_csv(lst.perk_ban_list.unwrap_or(def.perk_ban_list));
+        let spell_ban_list = sanitize_csv(lst.spell_ban_list.unwrap_or(def.spell_ban_list));
+        let disabled_globals = sanitize_csv(lst.disabled_globals.unwrap_or(def.disabled_globals));
+        state.try_ws_write_option("perk_ban_list", perk_ban_list.as_str());
+        state.try_ws_write_option("spell_ban_list", spell_ban_list.as_str());
+        state.try_ws_write_option("disabled_globals", disabled_globals.as_str());
         state.try_ws_write_option(
             "disable_kummitus",
             settings.disable_kummitus.unwrap_or(def.disable_kummitus),

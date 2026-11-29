@@ -4370,6 +4370,7 @@ mod state_machine_tests {
     #[test]
     fn transfer_to_listening_seeds_inbound_model() {
         use std::sync::Arc;
+
         use super::world_model::chunk::PixelFlags;
         use super::world_model::encoding::{Header, PixelRun, RawPixel};
         let mut peer = make_world(false, 2);

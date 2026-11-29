@@ -129,6 +129,7 @@ An-in-progress-run-has-been-detected = An in-progress run has been detected.
 Gem = Gem
 Amulet = Amulet
 Crown = Crown
+Belt-color = Belt color
 Cape-edge-color = Cape edge color
 Cape-color = Cape color
 Forearm-color = Forearm color

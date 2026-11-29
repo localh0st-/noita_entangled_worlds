@@ -280,7 +280,10 @@ function perk_fns.on_world_update()
             end
         end
         for _, perk in ipairs(string_split(ctx.proxy_opt.disabled_globals, ",")) do
-            global_perks[perk] = nil
+            perk = string.upper(string.match(perk, "^%s*(.-)%s*$"))
+            if perk ~= "" then
+                global_perks[perk] = nil
+            end
         end
         first = false
     end

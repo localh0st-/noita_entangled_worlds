@@ -885,6 +885,7 @@ impl App {
             ui,
             self.paths.noita_save.clone(),
             self.player_image.clone(),
+            self.clipboard.as_mut(),
         );
     }
 
@@ -1389,6 +1390,7 @@ impl App {
                         ui,
                         self.paths.noita_save.clone(),
                         self.player_image.clone(),
+                        self.clipboard.as_mut(),
                     );
                     ui.add_space(15.0);
                     ui.horizontal(|ui| {
