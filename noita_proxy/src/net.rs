@@ -1198,6 +1198,12 @@ impl NetManager {
             "host_sampo",
             settings.give_host_sampo.unwrap_or(def.give_host_sampo),
         );
+        state.try_ws_write_option(
+            "host_world_priority",
+            settings
+                .host_world_priority
+                .unwrap_or(def.host_world_priority),
+        );
         state.world.nice_terraforming = settings.nice_terraforming.unwrap_or(def.nice_terraforming);
         let rgb = self
             .new_desc

@@ -1,10 +1,11 @@
-## Noita Entangled Worlds v1.6.13
+## Noita Entangled Worlds v1.6.14
 
-Higher-rate onscreen world sync and host-preferred onscreen authority for smoother falling liquids:
+Fix stalled client chunk requests & authority handoffs on quiet chunks, plus proxy setting for host priority:
 
-- Increase onscreen world sync cadence in `world_sync.lua` (at default `world_sync = 4`): Ring 0 now syncs at **30 Hz** (every 2 frames, 2× faster), Ring 1 at **15 Hz** (every 4 frames, 4× faster), Ring 2 at **7.5 Hz** (every 8 frames, 4× faster), and Ring 3 at **2.5 Hz** (every 24 frames, 2× faster). Unchanged chunks still send 0 bytes.
-- Add host-preferred onscreen authority: Host Rings 0–2 (`priority 0..2`) beat Client Rings 0–2 (`priority 4..6`), eliminating split-authority chunk seams whenever players share an area, while Client Rings 0–2 still beat Host's offscreen Ring 3 (`priority 8`) whenever players split up.
-- Includes all `v1.6.9`–`v1.6.12` fixes: 2-second wall-clock listener drift reconciliation, full-chunk liquid/fire reconciliation, Holy Mountain statue physics holds, `world_sync.lua` header field fix, Defender mitigations, and mod switcher.
+- Fix clients failing to request or receive updates for quiet chunks: process all locally seen chunks in `WorldManager::add_end` (not only pixel-dirty chunks) so untouched static chunks still request authority/listening, upgrade priority when approaching, notify listeners on authority priority changes, and complete `LoseAuthority` handoffs immediately (while still sending 0 pixel-delta bytes for quiet chunks).
+- Add 3-second timeout recovery (`reconcile_stalled_states`) for chunks wedged in `WaitingForAuthority`, `Transfer`, or `WantToGetAuth`, and immediately re-request live chunks in `handle_peer_left` instead of leaving stale pixels stranded in `outbound_model`.
+- Add `"prefer host authority for onscreen chunks"` toggle (`host_world_priority`, default on) in `noita_proxy` Game Settings, synced from host to clients.
+- Includes all `v1.6.9`–`v1.6.13` fixes: 30/15/7.5 Hz onscreen world sync cadence, 2s wall-clock listener drift reconciliation, full-chunk liquid/fire reconciliation, Holy Mountain statue physics holds, Defender mitigations, and mod switcher.
 
 ## Installation
 

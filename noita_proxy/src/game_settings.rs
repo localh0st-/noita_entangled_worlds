@@ -32,6 +32,7 @@ pub struct GameSettings {
     pub physics_damage: Option<bool>,
     pub share_gold: Option<bool>,
     pub nice_terraforming: Option<bool>,
+    pub host_world_priority: Option<bool>,
     pub same_loadout: Option<bool>,
     pub disable_kummitus: Option<bool>,
     pub give_host_sampo: Option<bool>,
@@ -66,6 +67,7 @@ pub struct DefaultSettings {
     pub physics_damage: bool,
     pub share_gold: bool,
     pub nice_terraforming: bool,
+    pub host_world_priority: bool,
     pub same_loadout: bool,
     pub duplicate: bool,
     pub disable_kummitus: bool,
@@ -103,6 +105,7 @@ impl Default for DefaultSettings {
             physics_damage: true,
             share_gold: false,
             nice_terraforming: true,
+            host_world_priority: true,
             same_loadout: false,
             duplicate: false,
             disable_kummitus: false,
@@ -437,6 +440,17 @@ impl GameSettings {
                     .changed()
                 {
                     game_settings.nice_terraforming = Some(temp)
+                }
+            }
+            {
+                let mut temp = game_settings
+                    .host_world_priority
+                    .unwrap_or(def.host_world_priority);
+                if ui
+                    .checkbox(&mut temp, "prefer host authority for onscreen chunks")
+                    .changed()
+                {
+                    game_settings.host_world_priority = Some(temp)
                 }
             }
             {

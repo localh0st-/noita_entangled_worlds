@@ -219,6 +219,16 @@ pub(crate) struct WorldManager {
     /// phantom local fires or stray dynamic liquids do not persist and later
     /// respawn on authority transfer.
     listener_drift_since: FxHashMap<ChunkCoord, Instant>,
+    /// Chunks received from Noita via `add_update()` since the last `add_end()`,
+    /// regardless of whether any pixel differed from `outbound_model`. Ensures
+    /// quiet chunks still enter `chunk_state`, upgrade priority, and complete
+    /// `LoseAuthority` handoffs instead of stalling until a pixel moves.
+    seen_local_chunks: FxHashSet<ChunkCoord>,
+    /// Wall-clock entry time for transient handshake states
+    /// (`WaitingForAuthority`, `Transfer`, `WantToGetAuth`). If a peer drops
+    /// or races mid-handshake, `reconcile_stalled_states` recovers after
+    /// `PENDING_STATE_TIMEOUT` instead of leaving the client wedged forever.
+    pending_state_since: FxHashMap<ChunkCoord, Instant>,
     world_num: i32,
     pub materials: FxHashMap<u16, (u32, u32, CellType, u32)>,
     is_storage_recent: FxHashSet<ChunkCoord>,
@@ -246,6 +256,9 @@ impl WorldManager {
     /// so actively moving smoke and falling water never snap back between real
     /// authority updates.
     const LISTENER_DRIFT_RECONCILE_DELAY: Duration = Duration::from_secs(2);
+    /// Maximum time a chunk may stay in a transient authority/listen handshake
+    /// (`WaitingForAuthority`, `Transfer`, `WantToGetAuth`) before retrying.
+    const PENDING_STATE_TIMEOUT: Duration = Duration::from_secs(3);
 
     #[allow(clippy::type_complexity)]
     pub(crate) fn new(
@@ -318,6 +331,8 @@ impl WorldManager {
                     acked_apply_epoch: 0,
                     pending_noita_apply: Default::default(),
                     listener_drift_since: Default::default(),
+                    seen_local_chunks: Default::default(),
+                    pending_state_since: Default::default(),
                     world_num: 0,
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
@@ -355,6 +370,8 @@ impl WorldManager {
                     acked_apply_epoch: 0,
                     pending_noita_apply: Default::default(),
                     listener_drift_since: Default::default(),
+                    seen_local_chunks: Default::default(),
+                    pending_state_since: Default::default(),
                     world_num: 0,
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
@@ -391,6 +408,7 @@ impl WorldManager {
             }
             self.pending_noita_apply.remove(&coord);
         }
+        self.seen_local_chunks.insert(coord);
         self.outbound_model
             .apply_noita_update(&update, &mut self.is_storage_recent);
     }
@@ -406,6 +424,8 @@ impl WorldManager {
     pub(crate) fn on_noita_reconnected(&mut self) {
         self.pending_noita_apply.clear();
         self.listener_drift_since.clear();
+        self.seen_local_chunks.clear();
+        self.pending_state_since.clear();
     }
 
     /// Re-emits a chunk's full inbound snapshot to Noita after Noita reports
@@ -491,19 +511,19 @@ impl WorldManager {
             self.reset();
             return;
         }
-        let updated_chunks = self
-            .outbound_model
-            .updated_chunks()
-            .iter()
-            .copied()
-            .collect::<Vec<_>>();
+        let mut active_chunks = mem::take(&mut self.seen_local_chunks);
+        active_chunks.extend(self.outbound_model.updated_chunks().iter().copied());
+        let active_chunks: Vec<ChunkCoord> = active_chunks.into_iter().collect();
         self.current_update += 1;
-        let chunks_to_send: Vec<Vec<(OmniPeerId, u8)>> = updated_chunks
+        let chunks_to_send: Vec<Vec<(OmniPeerId, u8)>> = active_chunks
             .iter()
-            .map(|chunk| self.chunk_updated_locally(*chunk, priority))
+            .map(|&chunk| {
+                let is_pixel_dirty = self.outbound_model.updated_chunks().contains(&chunk);
+                self.chunk_updated_locally(chunk, priority, is_pixel_dirty)
+            })
             .collect();
         let mut chunk_packet: HashMap<OmniPeerId, Vec<(ChunkDelta, u8)>> = HashMap::new();
-        for (chunk, who_sending) in updated_chunks.iter().zip(chunks_to_send.iter()) {
+        for (chunk, who_sending) in active_chunks.iter().zip(chunks_to_send.iter()) {
             if who_sending.is_empty() {
                 continue;
             }
@@ -530,7 +550,12 @@ impl WorldManager {
         self.outbound_model.reset_change_tracking();
     }
 
-    fn chunk_updated_locally(&mut self, chunk: ChunkCoord, priority: u8) -> Vec<(OmniPeerId, u8)> {
+    fn chunk_updated_locally(
+        &mut self,
+        chunk: ChunkCoord,
+        priority: u8,
+        is_pixel_dirty: bool,
+    ) -> Vec<(OmniPeerId, u8)> {
         let entry = self.chunk_state.entry(chunk).or_insert_with(|| {
             debug!("Created entry for {chunk:?}");
             ChunkState::RequestAuthority {
@@ -547,6 +572,7 @@ impl WorldManager {
                 priority: pri,
             } if *pri > priority => {
                 self.listener_drift_since.remove(&chunk);
+                self.pending_state_since.insert(chunk, Instant::now());
                 let cs = ChunkState::WantToGetAuth {
                     authority: *authority,
                     auth_priority: *pri,
@@ -563,15 +589,17 @@ impl WorldManager {
                 self.chunk_state.insert(chunk, cs);
             }
             ChunkState::Listening { .. } => {
-                if self
-                    .inbound_model
-                    .chunk_differs_from(&self.outbound_model, chunk)
-                {
-                    self.listener_drift_since
-                        .entry(chunk)
-                        .or_insert_with(Instant::now);
-                } else {
-                    self.listener_drift_since.remove(&chunk);
+                if is_pixel_dirty || self.listener_drift_since.contains_key(&chunk) {
+                    if self
+                        .inbound_model
+                        .chunk_differs_from(&self.outbound_model, chunk)
+                    {
+                        self.listener_drift_since
+                            .entry(chunk)
+                            .or_insert_with(Instant::now);
+                    } else {
+                        self.listener_drift_since.remove(&chunk);
+                    }
                 }
             }
             ChunkState::WantToGetAuth {
@@ -596,8 +624,10 @@ impl WorldManager {
                         authority,
                         priority: auth_pri,
                     };
+                    self.pending_state_since.remove(&chunk);
                     self.chunk_state.insert(chunk, cs);
                 } else {
+                    self.pending_state_since.insert(chunk, Instant::now());
                     emit_queue.push((
                         Destination::Peer(authority),
                         WorldNetMessage::LoseAuthority {
@@ -614,7 +644,8 @@ impl WorldManager {
                 new_authority,
                 sent_take_auth,
             } => {
-                if *pri != priority {
+                let priority_changed = *pri != priority;
+                if priority_changed {
                     *pri = priority;
                     emit_queue.push((
                         Destination::Host,
@@ -636,10 +667,10 @@ impl WorldManager {
                     let mut take_auth_delta = None;
                     for &listener in listeners.iter() {
                         // The listener taking authority gets the delta inline as
-                        // a ListenUpdate once (with take_auth = true). Everyone
-                        // else continues receiving ChunkPacket deltas while the
-                        // transfer completes so no pixels are dropped when
-                        // add_end() resets change tracking.
+                        // a ListenUpdate once (with take_auth = true), even if
+                        // no pixels changed locally so quiet chunks still hand
+                        // off promptly. Everyone else receives ChunkPacket deltas
+                        // when pixels changed or authority priority changed.
                         if new_auth == Some(listener) && !*sent_take_auth {
                             if take_auth_delta.is_none() {
                                 take_auth_delta = self.outbound_model.get_chunk_delta(chunk, false);
@@ -655,7 +686,7 @@ impl WorldManager {
                                     },
                                 ));
                             }
-                        } else {
+                        } else if is_pixel_dirty || priority_changed {
                             chunks_to_send.push((listener, priority));
                         }
                     }
@@ -786,11 +817,112 @@ impl WorldManager {
                 self.outbound_model.forget_chunk(*chunk);
                 self.pending_noita_apply.remove(chunk);
                 self.listener_drift_since.remove(chunk);
+                self.pending_state_since.remove(chunk);
             }
             retain
         });
 
-        self.reconcile_listener_drift(Instant::now());
+        let now = Instant::now();
+        self.reconcile_stalled_states(now);
+        self.reconcile_listener_drift(now);
+    }
+
+    /// Recovers chunks wedged in transient authority/listen handshakes
+    /// (`WaitingForAuthority`, `Transfer`, `WantToGetAuth`) after
+    /// `PENDING_STATE_TIMEOUT` so a dropped peer or authority race cannot stop
+    /// a client from requesting current chunk updates.
+    fn reconcile_stalled_states(&mut self, now: Instant) {
+        self.pending_state_since.retain(|chunk, _| {
+            matches!(
+                self.chunk_state.get(chunk),
+                Some(
+                    ChunkState::WaitingForAuthority
+                        | ChunkState::Transfer { .. }
+                        | ChunkState::WantToGetAuth { .. }
+                )
+            )
+        });
+        let mut timed_out_wait = Vec::new();
+        let mut timed_out_transfer = Vec::new();
+        let mut timed_out_want = Vec::new();
+        for (&chunk, state) in self.chunk_state.iter() {
+            match state {
+                ChunkState::WaitingForAuthority => {
+                    let since = *self.pending_state_since.entry(chunk).or_insert(now);
+                    if now.saturating_duration_since(since) >= Self::PENDING_STATE_TIMEOUT {
+                        timed_out_wait.push(chunk);
+                    }
+                }
+                ChunkState::Transfer { .. } => {
+                    let since = *self.pending_state_since.entry(chunk).or_insert(now);
+                    if now.saturating_duration_since(since) >= Self::PENDING_STATE_TIMEOUT {
+                        timed_out_transfer.push(chunk);
+                    }
+                }
+                ChunkState::WantToGetAuth {
+                    authority,
+                    auth_priority,
+                    ..
+                } => {
+                    let since = *self.pending_state_since.entry(chunk).or_insert(now);
+                    if now.saturating_duration_since(since) >= Self::PENDING_STATE_TIMEOUT {
+                        timed_out_want.push((chunk, *authority, *auth_priority));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for chunk in timed_out_wait {
+            self.pending_state_since.remove(&chunk);
+            let priority = self
+                .last_request_priority
+                .get(&chunk)
+                .copied()
+                .unwrap_or(255);
+            debug!("Retrying stalled WaitingForAuthority for {chunk:?}");
+            self.chunk_state.insert(
+                chunk,
+                ChunkState::RequestAuthority {
+                    priority,
+                    can_wait: true,
+                },
+            );
+        }
+        for chunk in timed_out_transfer {
+            self.pending_state_since.remove(&chunk);
+            let priority = self
+                .last_request_priority
+                .get(&chunk)
+                .copied()
+                .unwrap_or(255);
+            debug!("Retrying stalled Transfer for {chunk:?}");
+            self.chunk_state.insert(
+                chunk,
+                ChunkState::RequestAuthority {
+                    priority,
+                    can_wait: true,
+                },
+            );
+            self.emit_msg(
+                Destination::Host,
+                WorldNetMessage::RelinquishAuthority {
+                    chunk,
+                    chunk_data: None,
+                    world_num: self.world_num,
+                },
+            );
+        }
+        for (chunk, authority, auth_priority) in timed_out_want {
+            self.pending_state_since.remove(&chunk);
+            debug!("Resetting stalled WantToGetAuth for {chunk:?} back to Listening");
+            self.chunk_state.insert(
+                chunk,
+                ChunkState::Listening {
+                    authority,
+                    priority: auth_priority,
+                },
+            );
+        }
     }
 
     fn reconcile_listener_drift(&mut self, now: Instant) {
@@ -854,6 +986,8 @@ impl WorldManager {
         self.last_request_priority.clear();
         self.pending_noita_apply.clear();
         self.listener_drift_since.clear();
+        self.seen_local_chunks.clear();
+        self.pending_state_since.clear();
         self.is_storage_recent.clear();
         self.explosion_pointer.clear();
         self.explosion_data.clear();
@@ -1546,15 +1680,18 @@ impl WorldManager {
     /// Should be called when player disconnects.
     /// This frees up any authority that player had.
     pub(crate) fn handle_peer_left(&mut self, source: OmniPeerId) {
-        let mut to_remove = Vec::new();
+        let mut to_rerequest = Vec::new();
         let mut aborted_transfers = Vec::new();
         for (c, chunk) in self.chunk_state.iter_mut() {
             match chunk {
                 ChunkState::RequestAuthority { .. } => {}
                 ChunkState::WaitingForAuthority => {}
-                ChunkState::Listening { authority, .. } => {
+                ChunkState::Listening {
+                    authority,
+                    priority,
+                } => {
                     if authority == &source {
-                        to_remove.push(*c)
+                        to_rerequest.push((*c, *priority))
                     }
                 }
                 ChunkState::Authority {
@@ -1575,17 +1712,36 @@ impl WorldManager {
                         aborted_transfers.push(*c);
                     }
                 }
-                ChunkState::WantToGetAuth { authority, .. } => {
+                ChunkState::WantToGetAuth {
+                    authority,
+                    my_priority,
+                    ..
+                } => {
                     if authority == &source {
-                        to_remove.push(*c)
+                        to_rerequest.push((*c, *my_priority))
                     }
                 }
             }
         }
-        for c in to_remove {
-            self.chunk_state.remove(&c);
+        for (c, priority) in to_rerequest {
+            self.listener_drift_since.remove(&c);
+            self.pending_state_since.remove(&c);
+            if self.should_kill_chunk(c) {
+                self.chunk_state.remove(&c);
+                self.inbound_model.forget_chunk(c);
+                self.outbound_model.forget_chunk(c);
+            } else {
+                self.chunk_state.insert(
+                    c,
+                    ChunkState::RequestAuthority {
+                        priority,
+                        can_wait: true,
+                    },
+                );
+            }
         }
         for c in aborted_transfers {
+            self.pending_state_since.remove(&c);
             let priority = self.last_request_priority.get(&c).copied().unwrap_or(255);
             self.chunk_state.insert(
                 c,
@@ -4158,5 +4314,94 @@ mod state_machine_tests {
         let decoded = NoitaWorldUpdate::load(&reconciled[0]);
         assert_eq!(decoded.runs[0].data.material, 10);
         assert!(peer.listener_drift_since.is_empty());
+    }
+
+    #[test]
+    fn quiet_chunk_still_requests_authority_and_completes_handoff() {
+        use super::world_model::encoding::{Header, PixelRun, RawPixel};
+        let chunk = ChunkCoord(0, 0);
+        let make_static_update = || NoitaWorldUpdate {
+            header: Header {
+                x: 0,
+                y: 0,
+                w: 127,
+                h: 127,
+                run_count: 1,
+            },
+            runs: vec![PixelRun {
+                length: (CHUNK_SIZE * CHUNK_SIZE) as u32,
+                data: RawPixel {
+                    material: 5,
+                    flags: 1,
+                },
+            }],
+        };
+
+        // 1. A peer whose outbound_model already matches Noita (0 dirty pixels)
+        //    must still request authority if chunk_state doesn't hold the chunk.
+        let mut client = make_world(false, 2);
+        client.add_update(make_static_update());
+        client.add_end(4, &[0, 0, 0, 0, 0, 0]);
+        client.chunk_state.remove(&chunk);
+        client.add_update(make_static_update()); // identical pixels -> 0 dirty
+        client.add_end(4, &[0, 0, 0, 0, 0, 0]);
+        assert!(matches!(
+            client.chunk_state.get(&chunk),
+            Some(ChunkState::RequestAuthority { priority: 4, .. })
+        ));
+
+        // 2. A quiet authority with a pending LoseAuthority must still send
+        //    ListenUpdate { take_auth: true } even when 0 pixels changed locally.
+        let mut auth = make_world(false, 3);
+        auth.add_update(make_static_update());
+        auth.add_end(4, &[0, 0, 0, 0, 0, 0]);
+        let mut listeners = FxHashSet::default();
+        listeners.insert(OmniPeerId(1));
+        auth.chunk_state.insert(
+            chunk,
+            ChunkState::Authority {
+                listeners,
+                priority: 4,
+                new_authority: Some((OmniPeerId(1), 0)),
+                sent_take_auth: false,
+            },
+        );
+        auth.get_emitted_msgs();
+        auth.add_update(make_static_update()); // 0 dirty pixels
+        auth.add_end(4, &[0, 0, 0, 0, 0, 0]);
+        let msgs = auth.get_emitted_msgs();
+        assert!(msgs.iter().any(|m| matches!(
+            m.msg,
+            WorldNetMessage::ListenUpdate {
+                take_auth: true,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn stalled_waiting_for_authority_recovers_after_timeout() {
+        let mut peer = make_world(false, 2);
+        let chunk = ChunkCoord(0, 0);
+        peer.add_end(4, &[0, 0, 0, 0, 0, 0]);
+        peer.last_request_priority.insert(chunk, 4);
+        peer.chunk_state
+            .insert(chunk, ChunkState::WaitingForAuthority);
+
+        let t0 = Instant::now();
+        peer.reconcile_stalled_states(t0);
+        assert_eq!(
+            peer.chunk_state.get(&chunk),
+            Some(&ChunkState::WaitingForAuthority)
+        );
+
+        peer.reconcile_stalled_states(t0 + WorldManager::PENDING_STATE_TIMEOUT);
+        assert_eq!(
+            peer.chunk_state.get(&chunk),
+            Some(&ChunkState::RequestAuthority {
+                priority: 4,
+                can_wait: true,
+            })
+        );
     }
 }

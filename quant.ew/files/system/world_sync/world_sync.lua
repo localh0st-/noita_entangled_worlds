@@ -162,7 +162,8 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
         end
         return tostring(ctx.proxy_opt.world_num)
     end
-    local own_ring0_pri = ctx.is_host and 0 or 4
+    local host_priority = ctx.proxy_opt.host_world_priority ~= false
+    local own_ring0_pri = (host_priority and not ctx.is_host) and 4 or 0
 
     -- Ring 0 (center chunk): every `fast_int` frames (2 frames / 30 Hz at default int=4).
     if frame % fast_int == 0 then
@@ -219,8 +220,8 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
         iter_slow = (iter_slow + 1) % 4
     end
     -- Ring 3 (24 offscreen chunks): 4 chunks every `int` frames (full ring
-    -- every 24 frames / 2.5 Hz at default int=4). Priority 8 (host) / 9 (client)
-    -- always yields to any peer that has the chunk onscreen (priority 0..6).
+    -- every 24 frames / 2.5 Hz at default int=4). Always yields to any peer
+    -- that has the chunk onscreen.
     local ring3_phase = math.min(3, int - 1)
     if (priority < 16 and not GameHasFlagRun("ending_game_completed")) and frame % int == ring3_phase then
         if iter_slow_2 == 0 then
@@ -254,7 +255,7 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
             send_chunks(ocx + 3, ocy - 2)
             send_chunks(ocx + 3, ocy - 1)
         end
-        local ring3_pri = ctx.is_host and 8 or 9
+        local ring3_pri = host_priority and (ctx.is_host and 8 or 9) or 3
         net.proxy_bin_send(KEY_WORLD_END, string.char(ring3_pri) .. next_pos_data())
         iter_slow_2 = (iter_slow_2 + 1) % 6
     end
@@ -304,7 +305,8 @@ local function discover_new_chunks(ocx, ocy, cx, cy, is_notplayer, base_pri, pos
         end
     end
     if sent_any then
-        local discover_pri = base_pri >= 16 and 16 or (ctx.is_host and 8 or 9)
+        local host_priority = ctx.proxy_opt.host_world_priority ~= false
+        local discover_pri = base_pri >= 16 and 16 or (host_priority and (ctx.is_host and 8 or 9) or 3)
         net.proxy_bin_send(KEY_WORLD_END, string.char(discover_pri) .. pos_data)
     end
     return sent_any
@@ -371,11 +373,11 @@ function world_sync.on_world_update()
         pos_data = tostring(world_num)
     end
     local sent_pos
-    -- Host-preferred onscreen authority: Host Rings 0..2 use priority 0..2,
+    -- When host_world_priority is enabled: Host Rings 0..2 use priority 0..2,
     -- Client Rings 0..2 use priority 4..6, and offscreen Ring 3 uses 8 (host)
-    -- or 9 (client). This avoids split-authority chunk seams whenever players
-    -- share an area while still handing full authority to clients away from host.
-    local base_pri = ctx.is_host and 0 or 4
+    -- or 9 (client). When disabled, all peers use 0..2 and Ring 3 uses 3.
+    local host_priority = ctx.proxy_opt.host_world_priority ~= false
+    local base_pri = (host_priority and not ctx.is_host) and 4 or 0
     if math.abs(cx - ocx) > 2 or math.abs(cy - ocy) > 2 then
         if ctx.spectating_over_peer_id ~= nil and ctx.spectating_over_peer_id ~= ctx.my_id then
             base_pri = 16
