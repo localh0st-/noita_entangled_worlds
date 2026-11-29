@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, exit},
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use arboard::Clipboard;
@@ -29,7 +29,9 @@ use crate::{
     AudioSettings, DefaultSettings, GameSettings, ImageMap, NetManStopOnDrop, PlayerAppearance,
     bookkeeping::{
         mod_manager,
-        noita_launcher::{LaunchTokenResult, NoitaLauncher, is_child_running},
+        noita_launcher::{
+            LaunchTokenResult, NoitaLauncher, is_child_running, is_noita_running_on_system,
+        },
         releases::Version,
         save_paths::SavePaths,
         save_slots::SaveSlotManager,
@@ -151,6 +153,7 @@ pub struct App {
     custom_save_state_override: Option<PathBuf>,
     run_save_state: SaveState,
     detached_noita_process: Option<Child>,
+    last_sys_noita_check: Option<(Instant, bool)>,
     noita_launched_this_session: bool,
     save_slot_status: Option<String>,
     slot_ui_action: SlotUiAction,
@@ -283,6 +286,7 @@ impl App {
             can_start_automatically: false,
             run_save_state,
             detached_noita_process: None,
+            last_sys_noita_check: None,
             noita_launched_this_session: false,
             save_slot_status: None,
             slot_ui_action: SlotUiAction::None,
@@ -994,28 +998,56 @@ impl App {
         is_child_running(&mut self.detached_noita_process)
     }
 
-    fn is_any_noita_running(&mut self) -> bool {
-        let lobby_running = if let AppState::ConnectedLobby { noita_launcher, .. } = &mut self.state
+    fn is_system_noita_running(&mut self, force: bool) -> bool {
+        let now = Instant::now();
+        if !force
+            && let Some((checked_at, was_running)) = self.last_sys_noita_check
+            && now.saturating_duration_since(checked_at) < Duration::from_millis(1500)
         {
-            noita_launcher.is_running()
+            return was_running;
+        }
+        let running = is_noita_running_on_system();
+        self.last_sys_noita_check = Some((now, running));
+        running
+    }
+
+    fn is_any_noita_running(&mut self, force_system_check: bool) -> bool {
+        let lobby_running = if let AppState::ConnectedLobby {
+            netman,
+            noita_launcher,
+        } = &mut self.state
+        {
+            noita_launcher.is_running() || netman.local_connected.load(Ordering::Relaxed)
         } else {
             false
         };
-        lobby_running || self.is_detached_noita_running()
+        if lobby_running || self.is_detached_noita_running() {
+            return true;
+        }
+        self.save_slots.is_singleplayer_vaulted()
+            && self.is_system_noita_running(force_system_check)
     }
 
     fn poll_noita_exit_and_restore(&mut self) {
-        let running = self.is_any_noita_running();
-        if self.noita_launched_this_session && !running {
+        // Never auto-restore single-player save00 while inside a multiplayer lobby:
+        // Noita restarts itself into a new process on New Game / End Run, so the
+        // initial Child handle exiting must not restore SP underneath the new MP run.
+        if matches!(self.state, AppState::ConnectedLobby { .. }) {
+            return;
+        }
+        if self.noita_launched_this_session
+            && self.save_slots.is_singleplayer_vaulted()
+            && !self.is_any_noita_running(false)
+        {
             self.noita_launched_this_session = false;
-            if self.save_slots.is_singleplayer_vaulted() {
-                self.try_restore_singleplayer();
-            }
+            self.try_restore_singleplayer();
+            self.reload_active_save_state();
         }
     }
 
     fn try_restore_singleplayer_if_idle(&mut self) {
-        if !self.is_any_noita_running() && self.save_slots.is_singleplayer_vaulted() {
+        if self.save_slots.is_singleplayer_vaulted() && !self.is_any_noita_running(true) {
+            self.noita_launched_this_session = false;
             self.try_restore_singleplayer();
         }
     }
@@ -1037,6 +1069,17 @@ impl App {
                 error!("Failed to restore single-player save00: {err}");
                 self.save_slot_status = Some(format!("Restore failed: {err}"));
             }
+        }
+    }
+
+    fn on_run_ended(&mut self, clear_mounted_save00: bool) {
+        let noita_save = self.paths.noita_save.as_deref();
+        let slots = &self.save_slots;
+        if let Err(err) = slots.clear_noita_run(noita_save, clear_mounted_save00) {
+            warn!("Failed to clear Noita save for ended run: {err}");
+            self.save_slot_status = Some(format!("Failed to clear ended run save: {err}"));
+        } else {
+            self.save_slot_status = Some("Ended run: cleared slot save.".to_string());
         }
     }
 
@@ -1197,7 +1240,7 @@ impl App {
                 Color32::YELLOW,
                 format!("Single-player save is backed up (slot '{mounted_name}' is in save00)."),
             );
-            if self.is_any_noita_running() {
+            if self.is_any_noita_running(false) {
                 ui.label("Waiting for Noita to close to restore automatically...");
             } else if ui.button("Restore Single-Player Save Now").clicked() {
                 self.try_restore_singleplayer();
@@ -1243,6 +1286,7 @@ impl App {
                 show_player_list(ui, netman);
             });
         let mut update_lobby_data = false;
+        let mut run_ended = netman.run_ended_signal.swap(false, Ordering::Relaxed);
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let last = self.connected_menu;
@@ -1428,7 +1472,9 @@ impl App {
                     }
                     if netman.peer.is_host() {
                         ui.add_space(15.0);
-                        self.end_run_button.show(ui, netman);
+                        if self.end_run_button.show(ui, netman) {
+                            run_ended = true;
+                        }
                         ui.add_space(15.0);
                         {
                             let mut temp = netman.no_more_players.load(Ordering::Relaxed);
@@ -1597,6 +1643,9 @@ impl App {
                 netman.update_lobby_data(data);
             }
         }
+        if run_ended {
+            self.on_run_ended(!local_connected);
+        }
         if goto_menu {
             if let AppState::ConnectedLobby {
                 mut noita_launcher, ..
@@ -1753,7 +1802,8 @@ struct EndRunButton {
 }
 
 impl EndRunButton {
-    fn show(&mut self, ui: &mut Ui, netman: &mut NetManStopOnDrop) {
+    fn show(&mut self, ui: &mut Ui, netman: &mut NetManStopOnDrop) -> bool {
+        let mut confirmed = false;
         ui.horizontal(|ui| {
             let dirty = netman.dirty.load(Ordering::Relaxed);
             let button = Button::new(tr("launcher_end_run"))
@@ -1772,11 +1822,13 @@ impl EndRunButton {
             {
                 self.end_run_confirmation = false;
                 netman.end_run.store(true, Ordering::Relaxed);
+                confirmed = true;
             };
             if dirty {
                 ui.label("PENDING SETTINGS NOT SET UNTIL RUN ENDS");
             }
         });
+        confirmed
     }
 }
 

@@ -1101,7 +1101,7 @@ impl WorldManager {
                         *new_auth = None;
                         *sent_take_auth = false;
                     } else if let Some(new) = new_auth {
-                        if new.1 > new_priority {
+                        if new.0 == new_authority || new.1 > new_priority {
                             *new_auth = Some((new_authority, new_priority));
                             *sent_take_auth = false;
                         }
@@ -1527,6 +1527,13 @@ impl WorldManager {
                         },
                     );
                     if stay_listening {
+                        // Seed inbound_model with the chunk we just handed off so
+                        // subsequent deltas from the new authority apply on top of the
+                        // current terrain rather than an older pre-authority copy.
+                        if let Some(ref data) = chunk_data {
+                            self.inbound_model.apply_chunk_data_silent(chunk, data);
+                        }
+                        self.listener_drift_since.remove(&chunk);
                         self.chunk_state.insert(
                             chunk,
                             ChunkState::Listening {
@@ -4358,5 +4365,91 @@ mod state_machine_tests {
                 can_wait: true,
             })
         );
+    }
+
+    #[test]
+    fn transfer_to_listening_seeds_inbound_model() {
+        use std::sync::Arc;
+        use super::world_model::chunk::PixelFlags;
+        use super::world_model::encoding::{Header, PixelRun, RawPixel};
+        let mut peer = make_world(false, 2);
+        let chunk = ChunkCoord(0, 0);
+        peer.add_end(4, &[0, 0, 0, 0, 0, 0]);
+
+        // Seed stale dirt (material 5) in inbound_model from an earlier listen period.
+        let c5 = ChunkData::new(5);
+        peer.inbound_model.apply_chunk_data(chunk, &c5);
+        peer.get_noita_updates();
+
+        // Peer becomes Authority and digs pixel 0 to air (material 0).
+        peer.outbound_model.apply_chunk_data_silent(chunk, &c5);
+        peer.add_update(NoitaWorldUpdate {
+            header: Header {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+                run_count: 1,
+            },
+            runs: vec![PixelRun {
+                length: 1,
+                data: RawPixel {
+                    material: 0,
+                    flags: 0,
+                },
+            }],
+        });
+        peer.chunk_state.insert(
+            chunk,
+            ChunkState::Authority {
+                listeners: FxHashSet::default(),
+                priority: 4,
+                new_authority: None,
+                sent_take_auth: false,
+            },
+        );
+
+        // Transfer authority to peer 1 while staying in range (stay_listening == true).
+        peer.handle_msg(
+            OmniPeerId(1),
+            WorldNetMessage::RequestAuthorityTransfer { chunk },
+        );
+
+        // New authority sends an unrelated delta on pixel 1; full-chunk inbound
+        // emission must preserve pixel 0 as air (0) instead of respawning dirt (5).
+        let delta = ChunkDelta {
+            chunk_coord: chunk,
+            runs: Arc::new(vec![
+                PixelRun {
+                    length: 1,
+                    data: None,
+                },
+                PixelRun {
+                    length: 1,
+                    data: Some(
+                        Pixel {
+                            material: 7,
+                            flags: PixelFlags::Normal,
+                        }
+                        .to_compact(),
+                    ),
+                },
+                PixelRun {
+                    length: (CHUNK_SIZE * CHUNK_SIZE - 2) as u32,
+                    data: None,
+                },
+            ]),
+        };
+        peer.handle_msg(
+            OmniPeerId(1),
+            WorldNetMessage::ChunkPacket {
+                chunkpacket: vec![(delta, 0)],
+            },
+        );
+        let (updates, _) = peer.get_noita_updates();
+        assert_eq!(updates.len(), 1);
+        let decoded = NoitaWorldUpdate::load(&updates[0]);
+        assert_eq!(decoded.runs[0].data.material, 0);
+        assert_eq!(decoded.runs[1].data.material, 7);
     }
 }

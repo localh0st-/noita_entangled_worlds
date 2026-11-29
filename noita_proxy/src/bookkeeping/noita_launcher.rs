@@ -43,6 +43,49 @@ pub(crate) fn is_child_running(child: &mut Option<Child>) -> bool {
     }
 }
 
+/// Checks whether any `noita.exe` process is currently running on the system.
+/// Needed because Noita restarts itself into a new child PID on New Game / mod reload,
+/// causing the originally spawned `Child` handle to exit while the game is still running.
+#[cfg(target_os = "windows")]
+pub(crate) fn is_noita_running_on_system() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(output) = Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq noita.exe", "/NH", "/FO", "CSV"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return false;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    stdout.contains("noita.exe")
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn is_noita_running_on_system() -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) {
+            let text = String::from_utf8_lossy(&cmdline).to_ascii_lowercase();
+            if text.contains("noita.exe") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub(crate) fn is_noita_running_on_system() -> bool {
+    false
+}
+
 pub enum LaunchTokenResult<'a> {
     Ok(LaunchToken<'a>),
     AlreadyStarted,

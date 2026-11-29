@@ -220,6 +220,7 @@ pub struct NetManager {
     pub player_pos: (AtomicI32, AtomicI32),
     pub enable_recorder: AtomicBool,
     pub end_run: AtomicBool,
+    pub run_ended_signal: AtomicBool,
     pub ban_list: Mutex<Vec<OmniPeerId>>,
     pub kick_list: Mutex<Vec<OmniPeerId>>,
     pub no_more_players: AtomicBool,
@@ -266,6 +267,7 @@ impl NetManager {
             player_pos: Default::default(),
             enable_recorder: AtomicBool::new(false),
             end_run: AtomicBool::new(false),
+            run_ended_signal: AtomicBool::new(false),
             ban_list: Default::default(),
             kick_list: Default::default(),
             no_more_players: AtomicBool::new(false),
@@ -845,7 +847,8 @@ impl NetManager {
                 state.world.handle_peer_left(id);
             }
             NetMsg::EndRun => {
-                state.try_ms_write(&ws_encode_proxy("end_run", self.peer.my_id().to_string()))
+                state.try_ms_write(&ws_encode_proxy("end_run", self.peer.my_id().to_string()));
+                self.run_ended_signal.store(true, Ordering::Relaxed);
             }
             NetMsg::StartGame { settings, init } => {
                 *self.settings.lock().unwrap() = settings;
@@ -1591,6 +1594,7 @@ impl NetManager {
 
     fn end_run(&self, state: &mut NetInnerState) {
         self.init_settings.save_state.reset();
+        self.run_ended_signal.store(true, Ordering::Relaxed);
         {
             let mut settings = self.pending_settings.lock().unwrap();
             if !settings.use_constant_seed {

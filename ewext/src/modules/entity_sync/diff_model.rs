@@ -521,7 +521,7 @@ impl LocalDiffModelTracker {
             hold_over_ungenerated_world(&mut handle, x, y)?;
         }
         if !item_and_was_picked && has_physics_body(&handle) {
-            hold_physics_over_ungenerated_world(&mut handle, x, y)?;
+            release_held_physics_if_world_exists(&mut handle, x, y)?;
         }
 
         if let Some(damage) =
@@ -2913,9 +2913,34 @@ fn release_held_physics(
     Ok(())
 }
 
-/// Keeps dynamic Box2D physics props (e.g. Holy Mountain statues, crates,
-/// barrels, furniture) static while the terrain underneath them is not yet
-/// loaded or while they sit outside the active camera/Box2D window.
+/// Releases a physics prop previously held by `hold_physics_over_ungenerated_world`
+/// once the terrain underneath it has loaded. Never re-freezes live physics props
+/// during normal gameplay.
+pub(crate) fn release_held_physics_if_world_exists(
+    handle: &mut EntityHandle,
+    x: f64,
+    y: f64,
+) -> eyre::Result<()> {
+    let Some(var) = handle.get_var(const { VarName::from_str("ew_no_ground_phys") }) else {
+        return Ok(());
+    };
+    let has_world = does_world_exist_at(
+        (x - 32.0) as i32,
+        (y - 32.0) as i32,
+        (x + 32.0) as i32,
+        (y + 96.0) as i32,
+    )?;
+    if has_world {
+        release_held_physics(handle, var)?;
+    } else {
+        handle.entity().set_static(true)?;
+    }
+    Ok(())
+}
+
+/// Keeps single-body dynamic Box2D physics props (e.g. Holy Mountain statues,
+/// crates, barrels, furniture) static while the terrain underneath them is not
+/// yet loaded.
 ///
 /// DES grants authority up to 512px from a player, which can spawn a Holy
 /// Mountain statue when a peer is still in the biome below or approaching from
@@ -2924,9 +2949,11 @@ fn release_held_physics(
 /// the floor into the biome below, and because this peer holds authority, DES
 /// persists that fallen position for the whole lobby.
 ///
-/// Entities that already have any static or kinematic body (e.g. wall traps,
-/// statue hands, anchored stands) and `boss_centipede` are left untouched so
-/// releasing never unpins intentionally static fixtures.
+/// Multi-body assemblies (e.g. minecarts/wagons with separate wheel bodies and
+/// joints), entities that already have any static or kinematic body (e.g. wall
+/// traps, statue hands, anchored stands), and `boss_centipede` are left
+/// untouched so holding never breaks Box2D joints or unpins static fixtures.
+/// Props over already-generated terrain are never held.
 pub(crate) fn hold_physics_over_ungenerated_world(
     handle: &mut EntityHandle,
     x: f64,
@@ -2937,21 +2964,14 @@ pub(crate) fn hold_physics_over_ungenerated_world(
     }
     let entity = handle.entity();
     let held = handle.get_var(const { VarName::from_str("ew_no_ground_phys") });
-    // 320px exceeds the full 427x240 viewport diagonal (~245px) so props are
-    // always dynamic while onscreen, while staying safely inside Noita's active
-    // Box2D collision radius and world_sync window. Short-circuit on distance
-    // before `does_world_exist_at` so offscreen physics props skip the FFI call.
     // Check 96px below the entity as well: Holy Mountain statues are tall and
     // can sit right above a 512px chunk seam.
-    let (cx, cy) = handle.camera_pos();
-    let dist_sq = ((cx - x) as f32).powi(2) + ((cy - y) as f32).powi(2);
-    let can_simulate = dist_sq <= 320.0 * 320.0
-        && does_world_exist_at(
-            (x - 32.0) as i32,
-            (y - 32.0) as i32,
-            (x + 32.0) as i32,
-            (y + 96.0) as i32,
-        )?;
+    let can_simulate = does_world_exist_at(
+        (x - 32.0) as i32,
+        (y - 32.0) as i32,
+        (x + 32.0) as i32,
+        (y + 96.0) as i32,
+    )?;
 
     match (can_simulate, held) {
         (false, None) => {
@@ -2961,7 +2981,7 @@ pub(crate) fn hold_physics_over_ungenerated_world(
             let pb2s: Vec<_> = entity
                 .iter_all_components_of_type::<PhysicsBody2Component>(None)?
                 .collect();
-            if pbs.is_empty() && pb2s.is_empty() {
+            if pbs.len() + pb2s.len() != 1 {
                 return Ok(());
             }
             for pb in &pbs {

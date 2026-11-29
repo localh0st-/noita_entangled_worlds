@@ -302,6 +302,37 @@ impl SaveSlotManager {
         Ok(())
     }
 
+    /// Clears the active slot's stored Noita `save00` run snapshot (e.g. when a run ends).
+    ///
+    /// When `clear_mounted_save00` is `true` and this slot is currently mounted in Noita's
+    /// `save00/` (so the single-player save is safely vaulted), also clears non-preserved run
+    /// files from live `save00/` so Noita does not keep an ended run on its main menu or
+    /// re-snapshot it back into the slot on exit.
+    pub fn clear_noita_run(
+        &self,
+        noita_save_root: Option<&Path>,
+        clear_mounted_save00: bool,
+    ) -> io::Result<()> {
+        let slot_id = self.active_slot_id();
+        let noita_dir = self.slot_noita_save_dir(slot_id);
+        if noita_dir.exists() {
+            fs::remove_dir_all(&noita_dir)?;
+        }
+        if clear_mounted_save00
+            && let Some(noita_save_root) = noita_save_root
+            && self
+                .active_session
+                .as_ref()
+                .is_some_and(|m| m.slot_id == slot_id)
+        {
+            let save00 = noita_save_root.join("save00");
+            if save00.exists() {
+                clear_save00_run_files(&save00)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Deletes a slot. Refuses to delete the last remaining slot or a slot that is currently
     /// mounted in Noita's `save00/`.
     pub fn delete_slot(&mut self, slot_id: &str) -> Result<(), &'static str> {
@@ -830,6 +861,81 @@ mod tests {
             "<WorldState/>",
         );
         assert!(mgr.slot_summary("slot_1").has_noita_save);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clear_noita_run_respects_mount_and_preserves_sp() {
+        let root = temp_test_dir("clear_noita_run");
+        let noita_save = root.join("noita_save");
+        let save00 = noita_save.join("save00");
+        let slots_root = root.join("save_slots");
+
+        write_file(&save00.join("player.xml"), "<SinglePlayer/>");
+        write_file(&save00.join("persistent/flags/ok"), "1");
+        write_file(&save00.join("stats/stats.xml"), "<Stats/>");
+        write_file(&save00.join("mod_config.xml"), "<Mods/>");
+
+        let mut mgr = SaveSlotManager::new(&slots_root, None);
+
+        // 1. Not mounted: clears stored slot snapshot without touching SP save00.
+        write_file(
+            &mgr.slot_noita_save_dir("slot_1").join("player.xml"),
+            "<OldMpRun/>",
+        );
+        mgr.clear_noita_run(Some(&noita_save), true).unwrap();
+        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+        assert_eq!(
+            fs::read_to_string(save00.join("player.xml")).unwrap(),
+            "<SinglePlayer/>"
+        );
+
+        // 2. Mounted + clear_mounted_save00 == false (in-game): clears snapshot only.
+        mgr.activate_slot_for_launch(&noita_save).unwrap();
+        write_file(&save00.join("player.xml"), "<LiveMpRun/>");
+        write_file(
+            &mgr.slot_noita_save_dir("slot_1").join("player.xml"),
+            "<StaleSnapshot/>",
+        );
+        mgr.clear_noita_run(Some(&noita_save), false).unwrap();
+        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+        assert_eq!(
+            fs::read_to_string(save00.join("player.xml")).unwrap(),
+            "<LiveMpRun/>"
+        );
+
+        // 3. Mounted + clear_mounted_save00 == true (on menu): clears live save00 run files
+        //    while keeping preserved entries intact, and SP restores cleanly afterward.
+        write_file(
+            &mgr.slot_noita_save_dir("slot_1").join("player.xml"),
+            "<StaleSnapshot2/>",
+        );
+        mgr.clear_noita_run(Some(&noita_save), true).unwrap();
+        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+        assert!(!save00.join("player.xml").exists());
+        assert_eq!(
+            fs::read_to_string(save00.join("persistent/flags/ok")).unwrap(),
+            "1"
+        );
+        assert_eq!(
+            fs::read_to_string(save00.join("stats/stats.xml")).unwrap(),
+            "<Stats/>"
+        );
+        assert_eq!(
+            fs::read_to_string(save00.join("mod_config.xml")).unwrap(),
+            "<Mods/>"
+        );
+
+        assert!(
+            mgr.deactivate_and_restore_singleplayer(&noita_save)
+                .unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(save00.join("player.xml")).unwrap(),
+            "<SinglePlayer/>"
+        );
+        assert!(!mgr.slot_summary("slot_1").has_noita_save);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -239,11 +239,17 @@ local function run_spawn_fn(file, fn, x, y, w, h, is_open_path)
     local w_str = w ~= nil and tostring(w) or "nil"
     local h_str = h ~= nil and tostring(h) or "nil"
 
+    local sync_scenes = ""
+    if fn == "spawn_all_shopitems" or fn == "spawn_specialshop" then
+        sync_scenes = "dofile_once('mods/quant.ew/files/system/wang_hooks/synced_pixel_scenes.lua')\n"
+    end
+
     util.run_in_new_context(
         "function RegisterSpawnFunction(...) end\n"
             .. "dofile_once('"
             .. file
             .. "')\n"
+            .. sync_scenes
             -- .. "print("..x..","..y..","..w_str..","..h_str..",'"..is_open_str.."')\n"
             .. fn
             .. "("
@@ -266,16 +272,19 @@ local function run_spawn_fn_if_uniq(file, fn, x, y, w, h, is_open_path)
     async(function()
         local flag = "wspwn_" .. fn .. "_" .. x .. "_" .. y
         if uniq_flags.request_flag(flag) then
-            -- Wait briefly for the terrain beneath the spawn point to finish
-            -- streaming in so shop shelves (LoadPixelScene), spells/wands, and
-            -- tall physics props like Holy Mountain statues do not land in an
+            -- Wait briefly for the terrain around the spawn point to finish
+            -- streaming in so shop shelves (LoadPixelScene), spells/wands,
+            -- worm crystals, and tall Holy Mountain statues do not land in an
             -- unloaded void.
-            local lx = fn == "spawn_statue" and (x - 32) or (x - 16)
-            local rx = fn == "spawn_all_shopitems" and (x + 256)
-                or (fn == "spawn_statue" and (x + 32) or (x + 16))
-            local by = fn == "spawn_statue" and (y + 96) or (y + 64)
+            local is_shop = fn == "spawn_all_shopitems" or fn == "spawn_specialshop"
+            local is_tall_prop = fn == "spawn_statue" or fn == "spawn_worm_deflector"
+            local lx = is_shop and (x - 64) or (is_tall_prop and (x - 32) or (x - 16))
+            local ty = is_shop and (y - 128) or (y - 32)
+            local rx = is_shop and (x + 384) or (is_tall_prop and (x + 32) or (x + 16))
+            local by = is_tall_prop and (y + 96) or (y + 64)
+            local max_tries = is_shop and 120 or 60
             local tries = 0
-            while tries < 60 and not DoesWorldExistAt(lx, y - 32, rx, by) do
+            while tries < max_tries and not DoesWorldExistAt(lx, ty, rx, by) do
                 wait(1)
                 tries = tries + 1
             end
@@ -303,7 +312,22 @@ function rpc.sync_pixel_scene(
     skip_biome_checks,
     skip_edge_textures
 )
-    LoadPixelScene(materials_filename, colors_filename, x, y, background_file, skip_biome_checks, skip_edge_textures)
+    async(function()
+        local tries = 0
+        while tries < 180 and not DoesWorldExistAt(x - 16, y - 16, x + 64, y + 64) do
+            wait(1)
+            tries = tries + 1
+        end
+        LoadPixelScene(
+            materials_filename,
+            colors_filename,
+            x,
+            y,
+            background_file,
+            skip_biome_checks,
+            skip_edge_textures
+        )
+    end)
 end
 
 util.add_cross_call("ew_sync_pixel_scene", rpc.sync_pixel_scene)
