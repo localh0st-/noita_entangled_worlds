@@ -409,7 +409,7 @@ local ENCODED_HEADER_SIZE = ffi.sizeof(world.EncodedAreaHeader)
 function world_sync.handle_world_data(datum)
     if #datum >= ENCODED_HEADER_SIZE then
         local header = ffi.cast(EncodedAreaHeader_const_ptr, ffi.cast("char const*", datum))
-        local x, y, w, h = header.x, header.y, header.w, header.h
+        local x, y, w, h = header.x, header.y, header.width, header.height
         local rcx, rcy = math.floor(x / CHUNK_SIZE), math.floor(y / CHUNK_SIZE)
         local key = chunk_key(rcx, rcy)
         if not DoesWorldExistAt(x, y, x + w, y + h) then
