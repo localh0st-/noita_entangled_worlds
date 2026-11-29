@@ -24,7 +24,6 @@ struct SaveStateInner {
 pub struct SaveState {
     inner: Arc<SaveStateInner>,
     path: PathBuf,
-    has_savestate: bool,
 }
 
 impl SaveState {
@@ -48,7 +47,6 @@ impl SaveState {
             inner: Arc::new(SaveStateInner {
                 game_started: false.into(),
             }),
-            has_savestate,
         }
     }
 
@@ -95,11 +93,6 @@ impl SaveState {
     pub(crate) fn reset(&self) {
         fs::remove_dir_all(&self.path).ok();
         fs::create_dir_all(&self.path).ok();
-    }
-
-    /// true if had a savestate initially.
-    pub(crate) fn has_savestate(&self) -> bool {
-        self.has_savestate
     }
 
     fn path_for_filename(&self, filename: &str) -> PathBuf {

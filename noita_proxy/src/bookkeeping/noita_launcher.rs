@@ -81,17 +81,27 @@ impl NoitaLauncher {
         }
     }
 
-    fn check_if_noita_running(&mut self) -> bool {
+    pub fn is_running(&mut self) -> bool {
         match self.noita_process.as_mut().map(|child| child.try_wait()) {
-            Some(Ok(Some(_))) => false, // Already exited
-            Some(Ok(None)) => true,     // Not yet exited
-            Some(Err(_)) => false,      // Could not wait for child.
-            None => false,              // No child stored.
+            Some(Ok(Some(_))) => {
+                self.noita_process = None;
+                false
+            }
+            Some(Ok(None)) => true, // Not yet exited
+            Some(Err(_)) => {
+                self.noita_process = None;
+                false
+            }
+            None => false, // No child stored.
         }
     }
 
+    pub fn take_process(&mut self) -> Option<Child> {
+        self.noita_process.take()
+    }
+
     pub fn launch_token(&mut self) -> LaunchTokenResult<'_> {
-        if self.check_if_noita_running() {
+        if self.is_running() {
             return LaunchTokenResult::AlreadyStarted;
         }
 
