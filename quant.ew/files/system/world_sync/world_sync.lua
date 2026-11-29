@@ -248,7 +248,7 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
             send_chunks(ocx + 3, ocy - 2)
             send_chunks(ocx + 3, ocy - 1)
         end
-        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 2, 16)) .. next_pos_data())
+        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 3, 16)) .. next_pos_data())
         iter_slow_2 = (iter_slow_2 + 1) % 6
     end
     return sent_pos
@@ -297,7 +297,7 @@ local function discover_new_chunks(ocx, ocy, cx, cy, is_notplayer, base_pri, pos
         end
     end
     if sent_any then
-        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(base_pri + 2, 16)) .. pos_data)
+        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(base_pri + 3, 16)) .. pos_data)
     end
     return sent_any
 end

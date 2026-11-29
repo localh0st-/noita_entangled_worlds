@@ -1,11 +1,10 @@
-## Noita Entangled Worlds v1.6.11
+## Noita Entangled Worlds v1.6.12
 
-World sync, dynamic liquid/fire reconciliation, and Holy Mountain statue fixes:
+Hotfix for smoke and falling water jittering/sticking in place on `Listening` chunks:
 
-- Fix `'struct EncodedAreaHeader' has no member named 'w'` runtime error in `world_sync.lua` (`header.width` / `header.height`), which broke inbound world chunk decoding in `v1.6.10`.
-- Fix dynamic liquid volume mismatches and one-sided burning/respawning: reconcile full authoritative chunks on inbound deltas (fixing liquid duplication from upstream delta-only writes when listeners' local cellular automata drift) and add grace-window silent drift reconciliation for quiet `Listening` chunks so un-synced local fires or stray liquids do not burn/accumulate locally and later respawn.
-- Fix Holy Mountain statues (and other dynamic Box2D props) falling through floors into the biome below: hold dynamic `PhysicsBodyComponent` / `PhysicsBody2Component` entities static until terrain underneath them is loaded and within active Box2D range, retry `phys_later` while Box2D bodies finish initializing, and widen floor streaming checks for `spawn_statue`.
-- Includes all `v1.6.9`–`v1.6.10` changes: Windows Defender `Wacatac.B!ml` false-positive mitigations, `scripts/switch_ew_mod.ps1` mod switcher, cell `is_burning` / `is_static` sync, chunk loading / pop-in fixes, and wand/shop placement fixes.
+- Fix silent listener drift reconciliation firing every ~48ms (`6` proxy 8ms ticks) instead of waiting for real authority silence, which snapped moving smoke and falling water back to stale snapshots between authority updates. Now uses a 2-second wall-clock silence window that resets on every real authority update.
+- Lower Ring 3 (`±3` offscreen) chunk priority from `+2` to `+3` in `world_sync.lua` so onscreen Ring 2 peers take authority from offscreen Ring 3 peers whose local Noita simulation has paused.
+- Includes all `v1.6.9`–`v1.6.11` fixes: full-chunk reconciliation for dynamic liquids, Holy Mountain statue physics holds, `world_sync.lua` header field fix, Defender mitigations, and mod switcher.
 
 ## Installation
 

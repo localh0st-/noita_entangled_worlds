@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::sync::mpsc;
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{cmp, env, mem, thread};
 use tracing::{debug, info, warn};
 use wide::f32x8;
@@ -214,11 +214,11 @@ pub(crate) struct WorldManager {
     pending_noita_apply: FxHashMap<ChunkCoord, (u64, u64)>,
     /// Tracks Listening chunks whose local Noita pixels (`outbound_model`)
     /// diverged from the authority's cached chunk (`inbound_model`) without an
-    /// inbound update from the authority. After `LISTENER_DRIFT_RECONCILE_TICKS`
-    /// update ticks without confirmation, `inbound_model` re-asserts the chunk
-    /// so phantom local fires or stray dynamic liquids do not persist and later
+    /// inbound update from the authority. After `LISTENER_DRIFT_RECONCILE_DELAY`
+    /// of total authority silence, `inbound_model` re-asserts the chunk once so
+    /// phantom local fires or stray dynamic liquids do not persist and later
     /// respawn on authority transfer.
-    listener_drift_ticks: FxHashMap<ChunkCoord, u8>,
+    listener_drift_since: FxHashMap<ChunkCoord, Instant>,
     world_num: i32,
     pub materials: FxHashMap<u16, (u32, u32, CellType, u32)>,
     is_storage_recent: FxHashSet<ChunkCoord>,
@@ -240,13 +240,12 @@ impl WorldManager {
     /// `world_ack` before accepting Noita updates again, so a dropped ack or
     /// mod reload can never wedge a chunk permanently.
     const APPLY_ACK_FALLBACK_UPDATES: u64 = 60;
-    /// Grace window (in `update()` ticks, ~100ms-400ms) before reconciling a
-    /// quiet `Listening` chunk whose local simulation diverged from the
-    /// authority's cached state. Long enough for synced listener actions
-    /// (spells, explosions, flask pours) to round-trip through the authority,
-    /// short enough that un-synced burning wood or stray liquids never drift
-    /// for seconds and then mysteriously respawn.
-    const LISTENER_DRIFT_RECONCILE_TICKS: u8 = 6;
+    /// Wall-clock silence window before reconciling a quiet `Listening` chunk
+    /// whose local simulation diverged from the authority's cached state.
+    /// Must comfortably exceed the slowest ring cadence (Ring 3 ~800ms + RTT)
+    /// so actively moving smoke and falling water never snap back between real
+    /// authority updates.
+    const LISTENER_DRIFT_RECONCILE_DELAY: Duration = Duration::from_secs(2);
 
     #[allow(clippy::type_complexity)]
     pub(crate) fn new(
@@ -318,7 +317,7 @@ impl WorldManager {
                     next_apply_epoch: 1,
                     acked_apply_epoch: 0,
                     pending_noita_apply: Default::default(),
-                    listener_drift_ticks: Default::default(),
+                    listener_drift_since: Default::default(),
                     world_num: 0,
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
@@ -355,7 +354,7 @@ impl WorldManager {
                     next_apply_epoch: 1,
                     acked_apply_epoch: 0,
                     pending_noita_apply: Default::default(),
-                    listener_drift_ticks: Default::default(),
+                    listener_drift_since: Default::default(),
                     world_num: 0,
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
@@ -406,7 +405,7 @@ impl WorldManager {
 
     pub(crate) fn on_noita_reconnected(&mut self) {
         self.pending_noita_apply.clear();
-        self.listener_drift_ticks.clear();
+        self.listener_drift_since.clear();
     }
 
     /// Re-emits a chunk's full inbound snapshot to Noita after Noita reports
@@ -547,7 +546,7 @@ impl WorldManager {
                 authority,
                 priority: pri,
             } if *pri > priority => {
-                self.listener_drift_ticks.remove(&chunk);
+                self.listener_drift_since.remove(&chunk);
                 let cs = ChunkState::WantToGetAuth {
                     authority: *authority,
                     auth_priority: *pri,
@@ -568,9 +567,11 @@ impl WorldManager {
                     .inbound_model
                     .chunk_differs_from(&self.outbound_model, chunk)
                 {
-                    self.listener_drift_ticks.entry(chunk).or_insert(0);
+                    self.listener_drift_since
+                        .entry(chunk)
+                        .or_insert_with(Instant::now);
                 } else {
-                    self.listener_drift_ticks.remove(&chunk);
+                    self.listener_drift_since.remove(&chunk);
                 }
             }
             ChunkState::WantToGetAuth {
@@ -784,13 +785,17 @@ impl WorldManager {
                 self.inbound_model.forget_chunk(*chunk);
                 self.outbound_model.forget_chunk(*chunk);
                 self.pending_noita_apply.remove(chunk);
-                self.listener_drift_ticks.remove(chunk);
+                self.listener_drift_since.remove(chunk);
             }
             retain
         });
 
+        self.reconcile_listener_drift(Instant::now());
+    }
+
+    fn reconcile_listener_drift(&mut self, now: Instant) {
         let mut to_reconcile = Vec::new();
-        self.listener_drift_ticks.retain(|&chunk, ticks| {
+        self.listener_drift_since.retain(|&chunk, &mut since| {
             if !matches!(
                 self.chunk_state.get(&chunk),
                 Some(ChunkState::Listening { .. })
@@ -803,8 +808,7 @@ impl WorldManager {
             {
                 return false;
             }
-            *ticks = ticks.saturating_add(1);
-            if *ticks >= Self::LISTENER_DRIFT_RECONCILE_TICKS {
+            if now.saturating_duration_since(since) >= Self::LISTENER_DRIFT_RECONCILE_DELAY {
                 to_reconcile.push(chunk);
                 false
             } else {
@@ -849,7 +853,7 @@ impl WorldManager {
         self.chunk_state.clear();
         self.last_request_priority.clear();
         self.pending_noita_apply.clear();
-        self.listener_drift_ticks.clear();
+        self.listener_drift_since.clear();
         self.is_storage_recent.clear();
         self.explosion_pointer.clear();
         self.explosion_data.clear();
@@ -1253,7 +1257,7 @@ impl WorldManager {
                 );
                 if let Some(chunk_data) = chunk_data {
                     self.inbound_model.apply_chunk_data(chunk, &chunk_data);
-                    self.listener_drift_ticks.remove(&chunk);
+                    self.listener_drift_since.remove(&chunk);
                 } else {
                     warn!(
                         "Initial listen response has None chunk_data. It's generally supposed to have some."
@@ -1320,7 +1324,7 @@ impl WorldManager {
                     _ => return,
                 }
                 self.inbound_model.apply_chunk_delta(&delta);
-                self.listener_drift_ticks.remove(&delta.chunk_coord);
+                self.listener_drift_since.remove(&delta.chunk_coord);
                 self.is_storage_recent.remove(&delta.chunk_coord);
             }
             WorldNetMessage::ChunkPacket { chunkpacket } => {
@@ -1345,7 +1349,7 @@ impl WorldManager {
                         _ => continue,
                     }
                     self.inbound_model.apply_chunk_delta(&delta);
-                    self.listener_drift_ticks.remove(&delta.chunk_coord);
+                    self.listener_drift_since.remove(&delta.chunk_coord);
                     self.is_storage_recent.remove(&delta.chunk_coord);
                 }
             }
@@ -4131,21 +4135,28 @@ mod state_machine_tests {
         peer.add_update(local_burn);
         peer.add_end(0, &[0, 0, 0, 0, 0, 0]);
 
-        // Inside the grace window, no premature rollback occurs.
-        for _ in 0..(WorldManager::LISTENER_DRIFT_RECONCILE_TICKS - 1) {
-            peer.update();
+        let started = *peer
+            .listener_drift_since
+            .get(&chunk)
+            .expect("drift timestamp should be recorded");
+
+        // Rapid 8ms update ticks inside the 2s window must NOT snap back
+        // moving smoke or falling water between real authority updates.
+        for ms in (8..2000).step_by(50) {
+            peer.reconcile_listener_drift(started + Duration::from_millis(ms));
             assert!(
                 peer.get_noita_updates().0.is_empty(),
-                "should wait out the grace window before reconciling"
+                "must not prematurely snap back at {ms}ms"
             );
         }
 
-        // Once the grace window elapses with no authority delta, inbound_model
-        // re-asserts the authoritative chunk so phantom local burns don't linger.
-        peer.update();
+        // Once the full silence window elapses with no authority delta,
+        // inbound_model re-asserts the authoritative chunk once.
+        peer.reconcile_listener_drift(started + WorldManager::LISTENER_DRIFT_RECONCILE_DELAY);
         let (reconciled, _) = peer.get_noita_updates();
         assert_eq!(reconciled.len(), 1);
         let decoded = NoitaWorldUpdate::load(&reconciled[0]);
         assert_eq!(decoded.runs[0].data.material, 10);
+        assert!(peer.listener_drift_since.is_empty());
     }
 }
