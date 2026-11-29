@@ -1,11 +1,11 @@
-## Noita Entangled Worlds v1.6.16
+## Noita Entangled Worlds v1.6.17
 
-Activity-driven onscreen world sync cadence for smoother falling liquids, fire, and explosions across Ring 1–2:
+Fix Save Slots run cleanup, `save00/stats` preservation, and active-run detection:
 
-- Add activity-driven hot-chunk fast lane in `quant.ew/files/system/world_sync/world_sync.lua`: tracks per-chunk encoded pixel changes (`last_encoded_blob`) with a 0.5 s cooldown (`HOT_COOLDOWN_FRAMES = 30`) and lifts actively changing Ring 1 and Ring 2 onscreen chunks up to **30 Hz** (`fast_int`, capped at 4 hot chunks/tick with fair round-robin scheduling via `hot_cursor`).
-- Preserve exact per-ring authority priorities (`priority + 1` for Ring 1, `priority + 2` for Ring 2) and keep baseline Rings 0–3 sweeps intact so `v1.6.14`'s quiet-chunk requests and immediate `LoseAuthority` handoffs continue working without double-encoding chunks on the same frame.
-- Add listener inbound suppression (`INBOUND_SUPPRESS_FRAMES = 60`) in `handle_world_data` so clients don't waste CPU promoting chunks actively driven by another peer's authority, and prune all activity tables cleanly on movement and `world_num` changes.
-- Includes all `v1.6.9`–`v1.6.15` features & fixes: proxy Save Slots with crash-safe single-player `save00` protection, quiet-chunk request/handoff fixes, 3s stall recovery, host-preferred onscreen world authority toggle, 30/15/7.5 Hz onscreen cadence, 2s wall-clock listener drift reconciliation, full-chunk liquid/fire reconciliation, and Holy Mountain statue physics holds.
+- Fix `SaveState::reset()` (called on `end_run()`) not clearing `game_started`, which previously allowed `NetManager` / `NetInnerState` drop to write a stale `run_info_v2.bit` and `flags.bit` back into a cleared slot.
+- Preserve `save00/stats/` alongside `persistent/`, `mod_config.xml`, and `steam_autocloud.vdf` so lifetime run history and Progress screen stats are never wiped or swapped across single-player and multiplayer slots.
+- Detect active Noita run files in `SlotSummary` via `player.xml` / `world_state.xml` (`dir_has_noita_run`) so stray metadata such as legacy `stats/` does not falsely mark an empty slot as having a saved run.
+- Includes all `v1.6.9`–`v1.6.16` features & fixes: activity-driven 30 Hz onscreen hot-chunk fast lane with inbound echo suppression, proxy Save Slots with crash-safe single-player `save00` protection, quiet-chunk request/handoff fixes, 3s stall recovery, host-preferred onscreen world authority toggle, 30/15/7.5 Hz onscreen cadence, 2s wall-clock listener drift reconciliation, full-chunk liquid/fire reconciliation, and Holy Mountain statue physics holds.
 
 ## Installation
 
