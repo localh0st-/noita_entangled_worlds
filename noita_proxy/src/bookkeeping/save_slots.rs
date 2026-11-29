@@ -401,15 +401,7 @@ impl SaveSlotManager {
         Ok(())
     }
 
-    pub fn slot_summary(&self, slot_id: &str) -> SlotSummary {
-        self.slot_summary_with_live(slot_id, None)
-    }
-
-    pub fn slot_summary_with_live(
-        &self,
-        slot_id: &str,
-        noita_save_root: Option<&Path>,
-    ) -> SlotSummary {
+    pub fn slot_summary(&self, slot_id: &str, noita_save_root: Option<&Path>) -> SlotSummary {
         let proxy_dir = self.slot_proxy_dir(slot_id);
         let run_info_path = proxy_dir.join(format!("{}.bit", RunInfo::FILENAME));
         let seed = fs::read(&run_info_path)
@@ -706,7 +698,7 @@ mod tests {
         assert_eq!(mgr.active_slot_id(), "slot_1");
         assert_eq!(mgr.active_slot().name, "Default");
 
-        let summary = mgr.slot_summary("slot_1");
+        let summary = mgr.slot_summary("slot_1", None);
         assert!(summary.has_proxy_save);
         assert_eq!(summary.seed, Some(424242));
         assert!(mgr.slot_proxy_dir("slot_1").join("flags.bit").exists());
@@ -774,8 +766,8 @@ mod tests {
             fs::read_to_string(save00.join("persistent/flags/mp_unlock")).unwrap(),
             "unlocked_during_mp"
         );
-        assert!(mgr.slot_summary("slot_1").has_noita_save);
-        assert!(!mgr.slot_summary(&slot_b.id).has_noita_save);
+        assert!(mgr.slot_summary("slot_1", None).has_noita_save);
+        assert!(!mgr.slot_summary(&slot_b.id, None).has_noita_save);
 
         // Now switch to Group B -> fresh save00
         mgr.select_slot(&slot_b.id);
@@ -909,20 +901,20 @@ mod tests {
             fs::read_to_string(save00.join("stats/session_mp.xml")).unwrap(),
             "<Session mp='1'/>"
         );
-        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+        assert!(!mgr.slot_summary("slot_1", None).has_noita_save);
 
         // Stray non-run files (e.g. legacy stats/) do not mark a slot as having a saved run
         write_file(
             &mgr.slot_noita_save_dir("slot_1").join("stats/old.xml"),
             "<Old/>",
         );
-        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+        assert!(!mgr.slot_summary("slot_1", None).has_noita_save);
 
         write_file(
             &mgr.slot_noita_save_dir("slot_1").join("world_state.xml"),
             "<WorldState/>",
         );
-        assert!(mgr.slot_summary("slot_1").has_noita_save);
+        assert!(mgr.slot_summary("slot_1", None).has_noita_save);
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -947,7 +939,7 @@ mod tests {
             "<OldMpRun/>",
         );
         mgr.clear_noita_run(Some(&noita_save), true).unwrap();
-        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+        assert!(!mgr.slot_summary("slot_1", None).has_noita_save);
         assert_eq!(
             fs::read_to_string(save00.join("player.xml")).unwrap(),
             "<SinglePlayer/>"
@@ -961,7 +953,7 @@ mod tests {
             "<StaleSnapshot/>",
         );
         mgr.clear_noita_run(Some(&noita_save), false).unwrap();
-        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+        assert!(!mgr.slot_summary("slot_1", None).has_noita_save);
         assert_eq!(
             fs::read_to_string(save00.join("player.xml")).unwrap(),
             "<LiveMpRun/>"
@@ -974,7 +966,7 @@ mod tests {
             "<StaleSnapshot2/>",
         );
         mgr.clear_noita_run(Some(&noita_save), true).unwrap();
-        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+        assert!(!mgr.slot_summary("slot_1", None).has_noita_save);
         assert!(!save00.join("player.xml").exists());
         assert_eq!(
             fs::read_to_string(save00.join("persistent/flags/ok")).unwrap(),
@@ -997,7 +989,7 @@ mod tests {
             fs::read_to_string(save00.join("player.xml")).unwrap(),
             "<SinglePlayer/>"
         );
-        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+        assert!(!mgr.slot_summary("slot_1", None).has_noita_save);
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1012,7 +1004,7 @@ mod tests {
             &ws,
             r#"<Entity><WorldStateComponent><orbs_found_thisrun><primitive>0</primitive><primitive>3</primitive></orbs_found_thisrun></WorldStateComponent></Entity>"#,
         );
-        let summary = mgr.slot_summary("slot_1");
+        let summary = mgr.slot_summary("slot_1", None);
         assert!(summary.has_noita_save);
         assert_eq!(summary.orb_count, Some(2));
         assert!(summary.last_played_secs.is_some());

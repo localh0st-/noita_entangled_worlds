@@ -1031,7 +1031,7 @@ impl App {
         let noita_save = self.paths.noita_save.as_deref();
         self.slot_summaries_cache.clear();
         for slot in self.save_slots.slots() {
-            let summary = self.save_slots.slot_summary_with_live(&slot.id, noita_save);
+            let summary = self.save_slots.slot_summary(&slot.id, noita_save);
             self.slot_summaries_cache.insert(slot.id.clone(), summary);
         }
         self.slot_summaries_refreshed = Some(Instant::now());
