@@ -2639,7 +2639,9 @@ pub fn init_remote_entity(
         pb2.set_destroy_body_if_entity_destroyed(true)?;
     }
 
-    for expl in handle.iter_all_components_of_type::<ExplodeOnDamageComponent>(ComponentTag::None) {
+    for expl in handle.iter_all_components_of_type_including_disabled::<ExplodeOnDamageComponent>(
+        ComponentTag::None,
+    ) {
         expl.set_explode_on_damage_percent(0.0)?;
         expl.set_explode_on_death_percent(0.0)?;
         expl.set_physics_body_modified_death_probability(0.0)?;
@@ -2661,6 +2663,12 @@ pub fn init_remote_entity(
                 "data/scripts/animals/blob_damage.lua",
                 "data/scripts/items/die_roll.lua",
                 "data/scripts/animals/iceskull_damage.lua",
+                "data/scripts/animals/fireskull_damage.lua",
+                "data/scripts/animals/thunderskull_damage.lua",
+                "data/scripts/animals/wraith_returner_damage.lua",
+                "data/scripts/animals/enlightened_alchemist_damage.lua",
+                "data/entities/animals/boss_pit/boss_pit_damage.lua",
+                "data/entities/animals/boss_alchemist/boss_alchemist_damage.lua",
                 "data/scripts/buildings/lukki_eggs.lua",
                 "data/scripts/props/physics_vase_damage.lua",
                 "data/scripts/animals/mimic_damage.lua",

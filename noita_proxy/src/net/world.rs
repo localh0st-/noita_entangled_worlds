@@ -911,6 +911,12 @@ impl WorldManager {
         }
     }
 
+    pub(crate) fn has_pending_ack_epoch(&self) -> bool {
+        self.pending_noita_apply
+            .values()
+            .any(|&(epoch, _)| epoch == self.next_apply_epoch)
+    }
+
     pub(crate) fn get_noita_updates(&mut self) -> (Vec<Vec<u8>>, Option<u64>) {
         // Sends random data to noita to check if it crashes.
         if env::var_os("NP_WORLD_SYNC_TEST").is_some() && self.current_update.is_multiple_of(10) {

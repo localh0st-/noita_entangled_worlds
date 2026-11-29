@@ -469,6 +469,7 @@ impl NetManager {
             get_player_skin(player_image.clone(), self.init_settings.player_png_desc),
         );
 
+        let mut last_world_flush = Instant::now();
         while self.continue_running.load(Ordering::Relaxed) {
             if let Some(k) = kind
                 && let Some(n) = self.peer.lobby_id()
@@ -584,12 +585,19 @@ impl NetManager {
                 self.do_message_request(msg)
             }
 
-            let (updates, ack_epoch) = state.world.get_noita_updates();
-            for update in updates {
-                state.try_ms_write(&ws_encode_proxy_bin(0, &update));
-            }
-            if let Some(epoch) = ack_epoch {
-                state.try_ms_write(&ws_encode_proxy("world_ack", epoch.to_string()));
+            if state.world.has_pending_ack_epoch()
+                || last_world_flush.elapsed() >= Duration::from_millis(25)
+            {
+                let (updates, ack_epoch) = state.world.get_noita_updates();
+                if !updates.is_empty() || ack_epoch.is_some() {
+                    last_world_flush = Instant::now();
+                }
+                for update in updates {
+                    state.try_ms_write(&ws_encode_proxy_bin(0, &update));
+                }
+                if let Some(epoch) = ack_epoch {
+                    state.try_ms_write(&ws_encode_proxy("world_ack", epoch.to_string()));
+                }
             }
 
             if state.had_a_disconnect {

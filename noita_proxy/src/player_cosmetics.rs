@@ -307,7 +307,7 @@ pub fn parse_palette_hex(input: &str, fallback_belt: [f64; 4]) -> Option<PlayerC
 pub fn player_skin_display_color_picker(
     ui: &mut Ui,
     appearance: &mut PlayerAppearance,
-    mut clipboard: Option<&mut Clipboard>,
+    clipboard: &mut Option<Clipboard>,
 ) {
     let PlayerAppearance {
         player_color,
@@ -358,13 +358,13 @@ pub fn player_skin_display_color_picker(
             if ui.button("Copy").clicked() {
                 let hex = format_hex_rgb(color_to_rgb(*color));
                 *copied_color = Some(*color);
-                if let Some(cb) = clipboard.as_deref_mut() {
+                if let Some(cb) = clipboard.as_mut() {
                     let _ = cb.set_text(hex);
                 }
             }
             if ui.button("Paste").clicked() {
                 let pasted = clipboard
-                    .as_deref_mut()
+                    .as_mut()
                     .and_then(|cb| cb.get_text().ok())
                     .and_then(|text| parse_hex_rgb(&text))
                     .map(rgb_to_f64)

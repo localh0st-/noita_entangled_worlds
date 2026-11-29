@@ -178,6 +178,10 @@ function mod.on_new_entity(arr)
     end
 end
 
+local MAX_EXPLOSION_RADII_PER_FRAME = 256
+local MAX_CARRIED_EXPLOSIONS = 64
+local carried_expl = {}
+
 function mod.on_world_update()
     if first then
         send_mats()
@@ -187,48 +191,90 @@ function mod.on_world_update()
     if not ctx.is_host then
         return
     end
-    -- Everything is sent the frame it happens. This used to be capped per frame
-    -- (summed explosion radii, cell eater travel) and the rest carried over, to
-    -- spread the proxy's terrain work and the resulting world sync to peers.
-    -- Peers now apply that terrain natively, so the spreading was just latency.
+    -- Deduplicate overlapping same-frame explosions (within an 8x8 px cell) and
+    -- cap summed explosion radii per frame so intense explosion chains cannot
+    -- stall the host proxy's network loop or burst-flood clients.
+    local dedup_expl = {}
+    local pending_expl = {}
+    local pending_del = {}
+    local function add_expl(expl)
+        local ex = math.floor(expl[1])
+        local ey = math.floor(expl[2])
+        local r = math.floor(expl[3])
+        local cell_key = math.floor(ex / 8) .. ":" .. math.floor(ey / 8)
+        local prev_idx = dedup_expl[cell_key]
+        if prev_idx ~= nil then
+            local prev = pending_expl[prev_idx]
+            if r > prev[3] or (r == prev[3] and expl[5] > prev[5]) then
+                pending_expl[prev_idx] = expl
+            end
+        else
+            local idx = #pending_expl + 1
+            pending_expl[idx] = expl
+            dedup_expl[cell_key] = idx
+        end
+    end
+    for i = 1, #carried_expl do
+        add_expl(carried_expl[i])
+    end
+    carried_expl = {}
     for ent, data in pairs(alive) do
         if not EntityGetIsAlive(ent) then
             if data.expl ~= nil then
-                local inp = math.floor(data.expl[1])
-                    .. " "
-                    .. math.floor(data.expl[2])
-                    .. " "
-                    .. math.floor(data.expl[3])
-                    .. " "
-                    .. math.floor(data.expl[4])
-                    .. " "
-                    .. math.floor(data.expl[5])
-                    .. " "
-                    .. tostring(data.expl[6])
-                    .. " "
-                    .. tostring(data.expl[7])
-                    .. " "
-                    .. (mats[data.expl[8] or "air"] or 0)
-                    .. " "
-                    .. math.floor(data.expl[9])
-                net.proxy_send("cut_through_world_explosion", inp)
-                exists = true
+                add_expl(data.expl)
             end
             if data.del ~= nil then
-                local inp = math.floor(data.del[1])
-                    .. " "
-                    .. math.floor(data.del[2])
-                    .. " "
-                    .. math.floor(data.del[3])
-                    .. " "
-                    .. math.floor(data.del[4])
-                net.proxy_send("cut_through_world_circle", inp)
+                pending_del[#pending_del + 1] = data.del
             end
             alive[ent] = nil
             hole_last[ent] = nil
         else
             update(ent)
         end
+    end
+    local radii_budget = MAX_EXPLOSION_RADII_PER_FRAME
+    local sent_expl = 0
+    for i = 1, #pending_expl do
+        local expl = pending_expl[i]
+        local r = math.floor(expl[3])
+        if sent_expl > 0 and radii_budget <= 0 then
+            if #carried_expl < MAX_CARRIED_EXPLOSIONS then
+                carried_expl[#carried_expl + 1] = expl
+            end
+        else
+            radii_budget = radii_budget - r
+            sent_expl = sent_expl + 1
+            local inp = math.floor(expl[1])
+                .. " "
+                .. math.floor(expl[2])
+                .. " "
+                .. r
+                .. " "
+                .. math.floor(expl[4])
+                .. " "
+                .. math.floor(expl[5])
+                .. " "
+                .. tostring(expl[6])
+                .. " "
+                .. tostring(expl[7])
+                .. " "
+                .. (mats[expl[8] or "air"] or 0)
+                .. " "
+                .. math.floor(expl[9])
+            net.proxy_send("cut_through_world_explosion", inp)
+            exists = true
+        end
+    end
+    for i = 1, #pending_del do
+        local del = pending_del[i]
+        local inp = math.floor(del[1])
+            .. " "
+            .. math.floor(del[2])
+            .. " "
+            .. math.floor(del[3])
+            .. " "
+            .. math.floor(del[4])
+        net.proxy_send("cut_through_world_circle", inp)
     end
     for _, ent in ipairs(new_ents) do
         update(ent)

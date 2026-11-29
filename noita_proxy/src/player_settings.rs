@@ -63,7 +63,7 @@ impl PlayerAppearance {
         ui: &mut Ui,
         game_save_path: Option<PathBuf>,
         player_image: RgbaImage,
-        mut clipboard: Option<&mut Clipboard>,
+        clipboard: &mut Option<Clipboard>,
     ) {
         let old_hue = self.hue;
         let old = ui.style_mut().spacing.slider_width;
@@ -121,7 +121,7 @@ impl PlayerAppearance {
                 12.0,
             );
             player_select_current_color_slot(ui, self, game_save_path.clone());
-            player_skin_display_color_picker(ui, self, clipboard.as_deref_mut());
+            player_skin_display_color_picker(ui, self, clipboard);
         });
         ui.horizontal(|ui| {
             if ui.button(tr("Reset-colors-to-default")).clicked() {
@@ -131,13 +131,13 @@ impl PlayerAppearance {
             if ui.button("Copy all").clicked() {
                 let palette = format_palette_hex(&self.player_color);
                 self.copied_palette = Some(self.player_color);
-                if let Some(cb) = clipboard.as_deref_mut() {
+                if let Some(cb) = clipboard.as_mut() {
                     let _ = cb.set_text(palette);
                 }
             }
             if ui.button("Paste all").clicked() {
                 let pasted = clipboard
-                    .as_deref_mut()
+                    .as_mut()
                     .and_then(|cb| cb.get_text().ok())
                     .and_then(|text| parse_palette_hex(&text, self.player_color.player_belt))
                     .or(self.copied_palette);

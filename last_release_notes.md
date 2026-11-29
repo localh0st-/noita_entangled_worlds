@@ -1,7 +1,12 @@
 ## Noita Entangled Worlds v1.6.12
 
-Mina appearance customization upgrades and global perk ignore list fix:
+Mina appearance customization upgrades, explosion frame-freeze fix, and global perk ignore list fix:
 
+- **Fix seconds-per-frame freeze on clients during intense explosion scenes**:
+  - Coalesce inbound world chunk updates by `(cx, cy)` and apply them under a 4 ms/frame wall-clock budget prioritized by pending `world_ack` dependencies and distance to the camera (`world_sync.lua`).
+  - Pace proxy-to-Noita chunk flushes to ~40 Hz unless an authority-handoff `world_ack` is pending so rapid explosion deltas coalesce before TCP serialization (`net.rs`, `world.rs`).
+  - Deduplicate overlapping same-frame explosions and restore a per-frame explosion radius budget on the host so explosion chains cannot stall the host proxy (`explosion_cuts.lua`).
+  - Neutralize disabled `ExplodeOnDamageComponent`s and strip additional retaliation/explosion `script_damage_received` scripts on remote copies (`diff_model.rs`).
 - **Customizable belt color**: Added a **Belt color** slot to the Mina color picker (with live preview, Shift Hue support, in-game sprite/Lukki recoloring, and backwards-compatible `proxy.ron` loading).
 - **Hex color code entry & Copy/Paste controls**: Added a live `Hex:` input (`#RRGGBB`, `RRGGBB`, `0xRRGGBB`, `#RGB`) and **Copy** / **Paste** buttons for individual color slots, plus **Copy all** / **Paste all** buttons to share or import full Mina palettes in one click.
 - **Fix spaces in `disabled_globals` (and perk/spell ban lists)**: Trim whitespace around comma-separated entries in the proxy and mod, and preserve spaces in `proxy_opt` string messages so entries after a space (e.g. `NO_MORE_SHUFFLE, PEACE_WITH_GODS`) are no longer truncated.

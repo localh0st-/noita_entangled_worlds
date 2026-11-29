@@ -40,6 +40,10 @@ local CHUNK_SIZE = 128
 local HOT_COOLDOWN_FRAMES = 30
 local INBOUND_SUPPRESS_FRAMES = 60
 local MAX_HOT_CHUNKS_PER_TICK = 4
+-- Cap inbound chunk decodes per frame so intense explosion/fire scenes cannot
+-- snowball into a multi-second-per-frame backlog on clients. Incoming updates
+-- for the same chunk coalesce in `pending_decode` before decoding.
+local DECODE_BUDGET_SECS = 0.004
 
 local iter_fast = 0
 
@@ -109,7 +113,22 @@ local awaiting_resync = {}
 local last_encoded_blob = {}
 local hot_chunks = {}
 local last_inbound_frame = {}
+local pending_decode = {}
+local pending_decode_count = 0
+local next_decode_seq = 0
+local pending_world_acks = {}
 local last_world_num = nil
+local drain_pending_decodes
+
+local function compare_decode_candidates(a, b)
+    if a.blocks_ack ~= b.blocks_ack then
+        return a.blocks_ack
+    end
+    if a.dist2 ~= b.dist2 then
+        return a.dist2 < b.dist2
+    end
+    return a.seq < b.seq
+end
 
 local function compare_hot_candidates(a, b)
     if a.ring ~= b.ring then
@@ -134,7 +153,7 @@ local function chunk_key(cx, cy)
 end
 
 local function is_resync_blocked(key, frame)
-    if pending_resync[key] ~= nil then
+    if pending_decode[key] ~= nil or pending_resync[key] ~= nil then
         return true
     end
     local wait_frame = awaiting_resync[key]
@@ -438,6 +457,9 @@ function world_sync.on_world_update()
         last_encoded_blob = {}
         hot_chunks = {}
         last_inbound_frame = {}
+        pending_decode = {}
+        pending_decode_count = 0
+        pending_world_acks = {}
         hot_cursor = 0
         last_pos_sent = nil
     end
@@ -445,12 +467,14 @@ function world_sync.on_world_update()
     cx, cy = math.floor(cx / CHUNK_SIZE), math.floor(cy / CHUNK_SIZE)
     local player_data = ctx.my_player
     if not EntityGetIsAlive(player_data.entity) then
+        drain_pending_decodes(cx, cy, cx, cy, false, false)
         return
     end
     local px, py = EntityGetTransform(player_data.entity)
     -- Original Chunk x/y
     local ocx, ocy = math.floor(px / CHUNK_SIZE), math.floor(py / CHUNK_SIZE)
     local is_notplayer = EntityHasTag(ctx.my_player.entity, "ew_notplayer") or GameHasFlagRun("ending_game_completed")
+    drain_pending_decodes(cx, cy, ocx, ocy, is_notplayer, true)
     local n = is_notplayer and 1 or 0
 
     -- Prune chunks that left the active window so re-entering them triggers
@@ -538,7 +562,7 @@ local PixelRun_const_ptr = ffi.typeof("struct PixelRun const*")
 local EncodedAreaHeader_const_ptr = ffi.typeof("struct EncodedAreaHeader const*")
 local ENCODED_HEADER_SIZE = ffi.sizeof(world.EncodedAreaHeader)
 
-function world_sync.handle_world_data(datum)
+local function apply_world_data(datum)
     local applied_key = nil
     if #datum >= ENCODED_HEADER_SIZE then
         local header = ffi.cast(EncodedAreaHeader_const_ptr, ffi.cast("char const*", datum))
@@ -593,6 +617,91 @@ function world_sync.handle_world_data(datum)
     mark_chunk_inbound_applied(applied_key)
 end
 
+local function flush_ready_world_acks()
+    if #pending_world_acks == 0 then
+        return
+    end
+    local min_pending_seq = nil
+    if pending_decode_count > 0 then
+        for _, entry in pairs(pending_decode) do
+            if min_pending_seq == nil or entry.seq < min_pending_seq then
+                min_pending_seq = entry.seq
+            end
+        end
+    end
+    local remaining = {}
+    for i = 1, #pending_world_acks do
+        local ack = pending_world_acks[i]
+        if min_pending_seq == nil or ack.wait_seq < min_pending_seq then
+            net.proxy_send("world_ack", ack.epoch)
+        else
+            remaining[#remaining + 1] = ack
+        end
+    end
+    pending_world_acks = remaining
+end
+
+drain_pending_decodes = function(cx, cy, ocx, ocy, is_notplayer, prune_window)
+    if pending_decode_count == 0 then
+        flush_ready_world_acks()
+        return
+    end
+    local ack_limit_seq = #pending_world_acks > 0 and pending_world_acks[1].wait_seq or nil
+    local queue = {}
+    for key, entry in pairs(pending_decode) do
+        if prune_window and not should_keep_chunk(entry.cx, entry.cy, ocx, ocy, cx, cy, is_notplayer) then
+            pending_decode[key] = nil
+            pending_decode_count = pending_decode_count - 1
+        else
+            local dx = entry.cx - cx
+            local dy = entry.cy - cy
+            entry.dist2 = dx * dx + dy * dy
+            entry.blocks_ack = ack_limit_seq ~= nil and entry.seq <= ack_limit_seq
+            queue[#queue + 1] = entry
+        end
+    end
+    if #queue > 1 then
+        table.sort(queue, compare_decode_candidates)
+    end
+    local decode_start = GameGetRealWorldTimeSinceStarted()
+    for i = 1, #queue do
+        if i > 1 and (GameGetRealWorldTimeSinceStarted() - decode_start) >= DECODE_BUDGET_SECS then
+            break
+        end
+        local entry = queue[i]
+        pending_decode[entry.key] = nil
+        pending_decode_count = pending_decode_count - 1
+        apply_world_data(entry.datum)
+    end
+    flush_ready_world_acks()
+end
+
+function world_sync.handle_world_data(datum)
+    if #datum >= ENCODED_HEADER_SIZE then
+        local header = ffi.cast(EncodedAreaHeader_const_ptr, ffi.cast("char const*", datum))
+        local rcx, rcy = math.floor(header.x / CHUNK_SIZE), math.floor(header.y / CHUNK_SIZE)
+        local key = chunk_key(rcx, rcy)
+        next_decode_seq = next_decode_seq + 1
+        local existing = pending_decode[key]
+        if existing ~= nil then
+            -- Coalesce in-place: keep the earliest undecoded seq so any pending
+            -- world_ack still waits until this chunk's latest snapshot is applied.
+            existing.datum = datum
+        else
+            pending_decode[key] = {
+                key = key,
+                cx = rcx,
+                cy = rcy,
+                datum = datum,
+                seq = next_decode_seq,
+            }
+            pending_decode_count = pending_decode_count + 1
+        end
+        return
+    end
+    apply_world_data(datum)
+end
+
 -- Pixels the last native decode actually wrote, and how many blobs it has
 -- rejected so far. Exposed for debugging rather than logged: a chunk arrives
 -- many times a second, so printing per decode would be unreadable and would
@@ -606,7 +715,14 @@ net.net_handling.proxy[0] = function(_, value)
 end
 
 net.net_handling.proxy.world_ack = function(_, value)
-    net.proxy_send("world_ack", value)
+    if pending_decode_count == 0 then
+        net.proxy_send("world_ack", value)
+    else
+        pending_world_acks[#pending_world_acks + 1] = {
+            epoch = value,
+            wait_seq = next_decode_seq,
+        }
+    end
 end
 
 return world_sync
