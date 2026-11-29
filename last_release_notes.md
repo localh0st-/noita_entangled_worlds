@@ -1,11 +1,12 @@
-## Noita Entangled Worlds v1.6.14
+## Noita Entangled Worlds v1.6.15
 
-Fix stalled client chunk requests & authority handoffs on quiet chunks, plus proxy setting for host priority:
+Add proxy Save Slots with crash-safe Single-Player `save00` protection:
 
-- Fix clients failing to request or receive updates for quiet chunks: process all locally seen chunks in `WorldManager::add_end` (not only pixel-dirty chunks) so untouched static chunks still request authority/listening, upgrade priority when approaching, notify listeners on authority priority changes, and complete `LoseAuthority` handoffs immediately (while still sending 0 pixel-delta bytes for quiet chunks).
-- Add 3-second timeout recovery (`reconcile_stalled_states`) for chunks wedged in `WaitingForAuthority`, `Transfer`, or `WantToGetAuth`, and immediately re-request live chunks in `handle_peer_left` instead of leaving stale pixels stranded in `outbound_model`.
-- Add `"prefer host authority for onscreen chunks"` toggle (`host_world_priority`, default on) in `noita_proxy` Game Settings, synced from host to clients.
-- Includes all `v1.6.9`–`v1.6.13` fixes: 30/15/7.5 Hz onscreen world sync cadence, 2s wall-clock listener drift reconciliation, full-chunk liquid/fire reconciliation, Holy Mountain statue physics holds, Defender mitigations, and mod switcher.
+- Add **Save Slots** panel on the proxy Connect screen: create, rename, switch, reset, and delete unlimited named multiplayer slots (e.g. for different friend groups), storing both per-slot host `save_state` (`run_info_v2.bit`, `world_chunks.bit`, `des_entity_storage.bit`, `flags.bit`) and per-slot Noita `save00` run snapshots (so both hosts and clients keep separate runs per slot).
+- Automatically migrate any existing legacy `save_state/` into the `"Default"` slot on first launch.
+- Add crash-safe **Protect single-player save (`save00`)** (enabled by default): backs up your single-player `save00` run files before launching Noita, mounts the selected slot, preserves `save00/persistent/` (unlocks/progress stay shared), `mod_config.xml`, and `steam_autocloud.vdf`, and automatically restores your single-player save when Noita exits (with crash-safe recovery + manual Restore button if Noita or the proxy closes unexpectedly).
+- Remove obsolete `scripts/switch_ew_mod.ps1` / `.bat` scripts.
+- Includes all `v1.6.9`–`v1.6.14` fixes: quiet-chunk request/handoff fixes, 3s stall recovery, host-preferred onscreen world authority toggle, 30/15/7.5 Hz onscreen world sync cadence, 2s wall-clock listener drift reconciliation, full-chunk liquid/fire reconciliation, and Holy Mountain statue physics holds.
 
 ## Installation
 
