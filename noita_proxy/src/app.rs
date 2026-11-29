@@ -29,7 +29,7 @@ use crate::{
     AudioSettings, DefaultSettings, GameSettings, ImageMap, NetManStopOnDrop, PlayerAppearance,
     bookkeeping::{
         mod_manager,
-        noita_launcher::{LaunchTokenResult, NoitaLauncher},
+        noita_launcher::{LaunchTokenResult, NoitaLauncher, is_child_running},
         releases::Version,
         save_paths::SavePaths,
         save_slots::SaveSlotManager,
@@ -90,6 +90,15 @@ enum ConnectedMenu {
     ProxyLog,
 }
 
+#[derive(Default)]
+enum SlotUiAction {
+    #[default]
+    None,
+    Renaming(String),
+    ConfirmReset,
+    ConfirmDelete,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct AppSavedState {
@@ -144,10 +153,7 @@ pub struct App {
     detached_noita_process: Option<Child>,
     noita_launched_this_session: bool,
     save_slot_status: Option<String>,
-    renaming_slot: bool,
-    rename_slot_buf: String,
-    confirm_reset_slot: bool,
-    confirm_delete_slot: bool,
+    slot_ui_action: SlotUiAction,
     self_update: SelfUpdateManager,
     lobby_id_field: String,
     args: Args,
@@ -175,9 +181,7 @@ pub struct App {
 impl Drop for App {
     fn drop(&mut self) {
         self.set_settings();
-        if !self.is_any_noita_running() && self.save_slots.is_singleplayer_vaulted() {
-            self.try_restore_singleplayer();
-        }
+        self.try_restore_singleplayer_if_idle();
     }
 }
 impl App {
@@ -281,10 +285,7 @@ impl App {
             detached_noita_process: None,
             noita_launched_this_session: false,
             save_slot_status: None,
-            renaming_slot: false,
-            rename_slot_buf: String::new(),
-            confirm_reset_slot: false,
-            confirm_delete_slot: false,
+            slot_ui_action: SlotUiAction::None,
             player_image,
             end_run_button: EndRunButton::default(),
             appearance,
@@ -990,18 +991,7 @@ impl App {
     }
 
     fn is_detached_noita_running(&mut self) -> bool {
-        match self
-            .detached_noita_process
-            .as_mut()
-            .map(|child| child.try_wait())
-        {
-            Some(Ok(Some(_))) | Some(Err(_)) => {
-                self.detached_noita_process = None;
-                false
-            }
-            Some(Ok(None)) => true,
-            None => false,
-        }
+        is_child_running(&mut self.detached_noita_process)
     }
 
     fn is_any_noita_running(&mut self) -> bool {
@@ -1021,6 +1011,12 @@ impl App {
             if self.save_slots.is_singleplayer_vaulted() {
                 self.try_restore_singleplayer();
             }
+        }
+    }
+
+    fn try_restore_singleplayer_if_idle(&mut self) {
+        if !self.is_any_noita_running() && self.save_slots.is_singleplayer_vaulted() {
+            self.try_restore_singleplayer();
         }
     }
 
@@ -1080,43 +1076,37 @@ impl App {
         if let Some(new_id) = newly_selected {
             self.save_slots.select_slot(&new_id);
             self.reload_active_save_state();
-            self.renaming_slot = false;
-            self.confirm_reset_slot = false;
-            self.confirm_delete_slot = false;
+            self.slot_ui_action = SlotUiAction::None;
             self.save_slot_status = None;
         }
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if ui.button("+ New").clicked() {
-                let next_num = self.save_slots.slots().len() + 1;
-                let created = self.save_slots.create_slot(format!("Slot {next_num}"));
+                let created = self.save_slots.create_slot("");
                 self.reload_active_save_state();
-                self.renaming_slot = true;
-                self.rename_slot_buf = created.name;
-                self.confirm_reset_slot = false;
-                self.confirm_delete_slot = false;
+                self.slot_ui_action = SlotUiAction::Renaming(created.name);
                 self.save_slot_status = None;
             }
             if ui.button("Rename").clicked() {
-                self.renaming_slot = !self.renaming_slot;
-                self.rename_slot_buf = self.save_slots.active_slot().name.clone();
-                self.confirm_reset_slot = false;
-                self.confirm_delete_slot = false;
+                self.slot_ui_action = if matches!(self.slot_ui_action, SlotUiAction::Renaming(_)) {
+                    SlotUiAction::None
+                } else {
+                    SlotUiAction::Renaming(self.save_slots.active_slot().name.clone())
+                };
             }
 
             let is_mounted = self
                 .save_slots
                 .active_session()
                 .is_some_and(|m| m.slot_id == self.save_slots.active_slot_id());
-            if !self.confirm_reset_slot {
+            if !matches!(self.slot_ui_action, SlotUiAction::ConfirmReset) {
                 if ui
                     .add_enabled(!is_mounted, Button::new("Reset Run"))
                     .on_disabled_hover_text("Restore single-player save before resetting this slot")
                     .clicked()
                 {
-                    self.confirm_reset_slot = true;
-                    self.confirm_delete_slot = false;
+                    self.slot_ui_action = SlotUiAction::ConfirmReset;
                 }
             } else if ui
                 .add(Button::new("Confirm Reset").fill(Color32::DARK_RED))
@@ -1132,18 +1122,17 @@ impl App {
                         self.save_slot_status = Some(format!("Reset failed: {err}"));
                     }
                 }
-                self.confirm_reset_slot = false;
+                self.slot_ui_action = SlotUiAction::None;
             }
 
             let can_delete = self.save_slots.slots().len() > 1 && !is_mounted;
-            if !self.confirm_delete_slot {
+            if !matches!(self.slot_ui_action, SlotUiAction::ConfirmDelete) {
                 if ui
                     .add_enabled(can_delete, Button::new("Delete"))
                     .on_disabled_hover_text("Cannot delete the last slot or a mounted slot")
                     .clicked()
                 {
-                    self.confirm_delete_slot = true;
-                    self.confirm_reset_slot = false;
+                    self.slot_ui_action = SlotUiAction::ConfirmDelete;
                 }
             } else if ui
                 .add(Button::new("Confirm Delete").fill(Color32::DARK_RED))
@@ -1159,23 +1148,31 @@ impl App {
                         self.save_slot_status = Some(err.to_string());
                     }
                 }
-                self.confirm_delete_slot = false;
+                self.slot_ui_action = SlotUiAction::None;
             }
         });
 
-        if self.renaming_slot {
+        let mut commit_rename = false;
+        let mut cancel_rename = false;
+        if let SlotUiAction::Renaming(buf) = &mut self.slot_ui_action {
             ui.horizontal(|ui| {
-                let resp = ui.text_edit_singleline(&mut self.rename_slot_buf);
+                let resp = ui.text_edit_singleline(buf);
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 if enter || ui.button("Save").clicked() {
-                    let id = self.save_slots.active_slot_id().to_string();
-                    self.save_slots.rename_slot(&id, &self.rename_slot_buf);
-                    self.renaming_slot = false;
+                    commit_rename = true;
                 }
                 if ui.button("Cancel").clicked() {
-                    self.renaming_slot = false;
+                    cancel_rename = true;
                 }
             });
+        }
+        if commit_rename
+            && let SlotUiAction::Renaming(new_name) = mem::take(&mut self.slot_ui_action)
+        {
+            let id = self.save_slots.active_slot_id().to_string();
+            self.save_slots.rename_slot(&id, &new_name);
+        } else if cancel_rename {
+            self.slot_ui_action = SlotUiAction::None;
         }
 
         ui.add_space(6.0);
@@ -1609,9 +1606,7 @@ impl App {
                 self.detached_noita_process = Some(child);
             }
             self.reload_active_save_state();
-            if !self.is_any_noita_running() && self.save_slots.is_singleplayer_vaulted() {
-                self.try_restore_singleplayer();
-            }
+            self.try_restore_singleplayer_if_idle();
         }
     }
 }

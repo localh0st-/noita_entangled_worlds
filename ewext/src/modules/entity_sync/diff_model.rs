@@ -2890,6 +2890,11 @@ pub(crate) fn has_physics_body(handle: &EntityHandle) -> bool {
             .is_some()
 }
 
+/// Releases physics bodies previously held static by `hold_physics_over_ungenerated_world`.
+///
+/// Uses `iter_all_components_of_type_including_disabled` because picked-up items
+/// disable their `PhysicsBodyComponent`, so releasing must still clear `is_static`
+/// on disabled bodies to prevent them from remaining permanently static when later dropped.
 fn release_held_physics(
     handle: &mut EntityHandle,
     var: VariableStorageComponent,
@@ -2932,20 +2937,21 @@ pub(crate) fn hold_physics_over_ungenerated_world(
     }
     let entity = handle.entity();
     let held = handle.get_var(const { VarName::from_str("ew_no_ground_phys") });
-    // Check 96px below the entity as well: Holy Mountain statues are tall and
-    // can sit right above a 512px chunk seam.
-    let has_world = does_world_exist_at(
-        (x - 32.0) as i32,
-        (y - 32.0) as i32,
-        (x + 32.0) as i32,
-        (y + 96.0) as i32,
-    )?;
     // 320px exceeds the full 427x240 viewport diagonal (~245px) so props are
     // always dynamic while onscreen, while staying safely inside Noita's active
-    // Box2D collision radius and world_sync window.
+    // Box2D collision radius and world_sync window. Short-circuit on distance
+    // before `does_world_exist_at` so offscreen physics props skip the FFI call.
+    // Check 96px below the entity as well: Holy Mountain statues are tall and
+    // can sit right above a 512px chunk seam.
     let (cx, cy) = handle.camera_pos();
     let dist_sq = ((cx - x) as f32).powi(2) + ((cy - y) as f32).powi(2);
-    let can_simulate = has_world && dist_sq <= 320.0 * 320.0;
+    let can_simulate = dist_sq <= 320.0 * 320.0
+        && does_world_exist_at(
+            (x - 32.0) as i32,
+            (y - 32.0) as i32,
+            (x + 32.0) as i32,
+            (y + 96.0) as i32,
+        )?;
 
     match (can_simulate, held) {
         (false, None) => {

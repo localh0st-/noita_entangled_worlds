@@ -32,6 +32,17 @@ impl NoitaStartCmd {
     }
 }
 
+pub(crate) fn is_child_running(child: &mut Option<Child>) -> bool {
+    match child.as_mut().map(|c| c.try_wait()) {
+        Some(Ok(None)) => true, // Not yet exited
+        Some(Ok(Some(_))) | Some(Err(_)) => {
+            *child = None;
+            false
+        }
+        None => false, // No child stored.
+    }
+}
+
 pub enum LaunchTokenResult<'a> {
     Ok(LaunchToken<'a>),
     AlreadyStarted,
@@ -82,18 +93,7 @@ impl NoitaLauncher {
     }
 
     pub fn is_running(&mut self) -> bool {
-        match self.noita_process.as_mut().map(|child| child.try_wait()) {
-            Some(Ok(Some(_))) => {
-                self.noita_process = None;
-                false
-            }
-            Some(Ok(None)) => true, // Not yet exited
-            Some(Err(_)) => {
-                self.noita_process = None;
-                false
-            }
-            None => false, // No child stored.
-        }
+        is_child_running(&mut self.noita_process)
     }
 
     pub fn take_process(&mut self) -> Option<Child> {

@@ -213,6 +213,8 @@ fn cleanup_old_update_files() {
     let _ = fs::remove_file(old_exe_path(&exe_path));
     if let Some(exe_dir) = exe_path.parent() {
         let _ = fs::remove_file(exe_dir.join(format!("{}.tmp", steam_lib_name())));
+        let _ = fs::remove_file(exe_dir.join("tmp.exec"));
+        let _ = fs::remove_file(exe_dir.join("tmp.lib"));
     }
 }
 
@@ -266,17 +268,21 @@ fn extract_and_remove_zip(
 
     let old_exe = old_exe_path(&exe_path);
     let _ = fs::remove_file(&old_exe);
-    fs::rename(&exe_path, &old_exe)?;
+    if let Err(err) = fs::rename(&exe_path, &old_exe) {
+        let _ = fs::remove_file(&extract_to);
+        return Err(err.into());
+    }
     if let Err(err) = fs::rename(&extract_to, &exe_path) {
         let _ = fs::rename(&old_exe, &exe_path);
+        let _ = fs::remove_file(&extract_to);
         return Err(err.into());
     }
     if !cfg!(windows) {
         let _ = fs::remove_file(&old_exe);
+        let _ = fs::remove_file(&old_lib);
     }
 
     info!("Zip file extracted");
-    let _ = fs::remove_file(&extract_to);
     let _ = fs::remove_file(&zip_file);
     Ok(())
 }

@@ -280,7 +280,17 @@ impl SaveSlotManager {
     }
 
     /// Resets both proxy save_state and stored Noita `save00` run snapshot for a slot.
+    /// Refuses to reset a slot that is currently mounted in Noita's `save00/`.
     pub fn reset_slot(&mut self, slot_id: &str) -> io::Result<()> {
+        if self
+            .active_session
+            .as_ref()
+            .is_some_and(|m| m.slot_id == slot_id)
+        {
+            return Err(io::Error::other(
+                "Restore the single-player save before resetting this mounted slot",
+            ));
+        }
         let proxy_dir = self.slot_proxy_dir(slot_id);
         if proxy_dir.exists() {
             fs::remove_dir_all(&proxy_dir)?;
@@ -343,12 +353,13 @@ impl SaveSlotManager {
     }
 
     /// Prepares Noita's `save00/` directory for launching multiplayer with the active slot:
-    /// 1. If no session is currently vaulted, copies non-persistent run files from `save00/`
+    /// 1. If no session is currently vaulted, copies non-preserved run files from `save00/`
     ///    into `singleplayer_backup/` and writes `active_session.ron`.
     /// 2. If a different slot was still mounted (e.g., after a crash), snapshots `save00/`
     ///    back into that previous slot first without touching `singleplayer_backup/`.
-    /// 3. Clears run files from `save00/` (preserving `persistent/` and `mod_config.xml`)
-    ///    and restores the active slot's `noita_save00/` snapshot if one exists.
+    /// 3. Clears run files from `save00/` (preserving `PRESERVED_SAVE00_ENTRIES`: `persistent/`,
+    ///    `stats/`, `mod_config.xml`, and `steam_autocloud.vdf`) and restores the active slot's
+    ///    `noita_save00/` snapshot if one exists.
     pub fn activate_slot_for_launch(&mut self, noita_save_root: &Path) -> io::Result<()> {
         let save00 = noita_save_root.join("save00");
         if !save00.exists() {
@@ -417,7 +428,8 @@ impl SaveSlotManager {
 
     /// Saves the active multiplayer slot's `save00/` run files back into the slot directory
     /// and restores the vaulted single-player run back into `save00/`.
-    /// Preserves `save00/persistent/` and `save00/mod_config.xml` untouched.
+    /// Preserves `PRESERVED_SAVE00_ENTRIES` (`persistent/`, `stats/`, `mod_config.xml`, and
+    /// `steam_autocloud.vdf`) untouched.
     pub fn deactivate_and_restore_singleplayer(
         &mut self,
         noita_save_root: &Path,
@@ -468,8 +480,8 @@ fn dir_has_noita_run(dir: &Path) -> bool {
     dir.join("player.xml").exists() || dir.join("world_state.xml").exists()
 }
 
-/// Atomically stages a snapshot of `save00/` run files (excluding `persistent` and
-/// `mod_config.xml`) into `dest_dir`.
+/// Atomically stages a snapshot of `save00/` run files (excluding `PRESERVED_SAVE00_ENTRIES`:
+/// `persistent/`, `stats/`, `mod_config.xml`, and `steam_autocloud.vdf`) into `dest_dir`.
 fn snapshot_save00_run_files(save00: &Path, dest_dir: &Path) -> io::Result<()> {
     let parent = dest_dir
         .parent()
@@ -501,7 +513,8 @@ fn snapshot_save00_run_files(save00: &Path, dest_dir: &Path) -> io::Result<()> {
 }
 
 /// Removes all run files/directories directly inside `save00/` while leaving
-/// `persistent/` and `mod_config.xml` completely untouched.
+/// `PRESERVED_SAVE00_ENTRIES` (`persistent/`, `stats/`, `mod_config.xml`, and
+/// `steam_autocloud.vdf`) completely untouched.
 fn clear_save00_run_files(save00: &Path) -> io::Result<()> {
     for entry in fs::read_dir(save00)? {
         let entry = entry?;
@@ -758,11 +771,13 @@ mod tests {
 
         let slot2 = mgr.create_slot("Second");
         mgr.activate_slot_for_launch(&noita_save).unwrap();
-        // Cannot delete mounted slot while active_session points to it
+        // Cannot delete or reset mounted slot while active_session points to it
         assert!(mgr.delete_slot(&slot2.id).is_err());
+        assert!(mgr.reset_slot(&slot2.id).is_err());
 
         mgr.deactivate_and_restore_singleplayer(&noita_save)
             .unwrap();
+        assert!(mgr.reset_slot(&slot2.id).is_ok());
         assert!(mgr.delete_slot(&slot2.id).is_ok());
         assert_eq!(mgr.slots().len(), 1);
         assert_eq!(mgr.active_slot_id(), "slot_1");

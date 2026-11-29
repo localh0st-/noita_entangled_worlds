@@ -600,19 +600,22 @@ impl Module for EntitySync {
                     handle.get_var_or_default(const { VarName::from_str("ew_was_stealable") })?;
                 }
                 let is_root = entity.root()? == Some(entity);
-                if is_root
-                    && handle
+                if is_root {
+                    let is_item = handle
                         .try_get_first_component_including_disabled::<noita_api::ItemComponent>(
                             ComponentTag::None,
                         )
-                        .is_some()
-                {
-                    let (ix, iy) = entity.position()?;
-                    diff_model::hold_over_ungenerated_world(&mut handle, ix, iy)?;
-                }
-                if is_root && diff_model::has_physics_body(&handle) {
-                    let (ix, iy) = entity.position()?;
-                    diff_model::hold_physics_over_ungenerated_world(&mut handle, ix, iy)?;
+                        .is_some();
+                    let is_phys = diff_model::has_physics_body(&handle);
+                    if is_item || is_phys {
+                        let (ix, iy) = entity.position()?;
+                        if is_item {
+                            diff_model::hold_over_ungenerated_world(&mut handle, ix, iy)?;
+                        }
+                        if is_phys {
+                            diff_model::hold_physics_over_ungenerated_world(&mut handle, ix, iy)?;
+                        }
+                    }
                 }
                 self.to_track.push(entity);
             }

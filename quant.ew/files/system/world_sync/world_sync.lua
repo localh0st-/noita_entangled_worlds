@@ -133,6 +133,33 @@ local function chunk_key(cx, cy)
     return cx .. ":" .. cy
 end
 
+local function is_resync_blocked(key, frame)
+    if pending_resync[key] ~= nil then
+        return true
+    end
+    local wait_frame = awaiting_resync[key]
+    if wait_frame ~= nil then
+        if frame - wait_frame < 60 then
+            return true
+        end
+        awaiting_resync[key] = nil
+    end
+    return false
+end
+
+-- When host_world_priority is enabled: Host Rings 0..2 use priority 0..2,
+-- Client Rings 0..2 use priority 4..6, and offscreen Ring 3 uses 8 (host)
+-- or 9 (client). When disabled, all peers use 0..2 and Ring 3 uses 3.
+local function get_base_priority()
+    local host_priority = ctx.proxy_opt.host_world_priority ~= false
+    return (host_priority and not ctx.is_host) and 4 or 0
+end
+
+local function get_outer_priority()
+    local host_priority = ctx.proxy_opt.host_world_priority ~= false
+    return host_priority and (ctx.is_host and 8 or 9) or 3
+end
+
 local function should_keep_chunk(chx, chy, x, y, cx, cy, is_notplayer)
     local near_cam = chx <= cx + 2 and chx >= cx - 2 and chy <= cy + 2 and chy >= cy - 2
     if math.abs(x - cx) > 2 or math.abs(y - cy) > 2 or is_notplayer then
@@ -145,16 +172,9 @@ end
 
 local function send_chunks(cx, cy, sent_this_frame)
     local key = chunk_key(cx, cy)
-    if pending_resync[key] ~= nil then
-        return false
-    end
     local frame = GameGetFrameNum()
-    local wait_frame = awaiting_resync[key]
-    if wait_frame ~= nil then
-        if frame - wait_frame < 60 then
-            return false
-        end
-        awaiting_resync[key] = nil
+    if is_resync_blocked(key, frame) then
+        return false
     end
     local chx, chy = cx * CHUNK_SIZE, cy * CHUNK_SIZE
     local crect = rect.Rectangle(chx, chy, chx + CHUNK_SIZE, chy + CHUNK_SIZE)
@@ -205,24 +225,22 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
         end
         return tostring(ctx.proxy_opt.world_num)
     end
-    local host_priority = ctx.proxy_opt.host_world_priority ~= false
-    local own_ring0_pri = (host_priority and not ctx.is_host) and 4 or 0
     local can_push_extra = priority < 16 and not GameHasFlagRun("ending_game_completed")
-    local run_hot_lane = can_push_extra and frame % fast_int == 0
+    local is_fast_tick = frame % fast_int == 0
+    local run_hot_lane = can_push_extra and is_fast_tick
     local sent_this_frame = run_hot_lane and {} or nil
 
     -- Ring 0 (center chunk): every `fast_int` frames (2 frames / 30 Hz at default int=4).
-    if frame % fast_int == 0 then
+    -- Ring 1 (8 onscreen chunks around player): 4 chunks per `fast_int` frames
+    -- (full ring every 4 frames / 15 Hz at default int=4, 4x faster than before).
+    if is_fast_tick then
         send_chunks(ocx, ocy, sent_this_frame)
         local pri = priority
         if give_0 and priority >= 16 then
-            pri = own_ring0_pri
+            pri = get_base_priority()
         end
         net.proxy_bin_send(KEY_WORLD_END, string.char(pri) .. next_pos_data())
-    end
-    -- Ring 1 (8 onscreen chunks around player): 4 chunks per `fast_int` frames
-    -- (full ring every 4 frames / 15 Hz at default int=4, 4x faster than before).
-    if frame % fast_int == 0 then
+
         if iter_fast == 0 then
             send_chunks(ocx + 1, ocy, sent_this_frame)
             send_chunks(ocx + 1, ocy + 1, sent_this_frame)
@@ -301,8 +319,7 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
             send_chunks(ocx + 3, ocy - 2, sent_this_frame)
             send_chunks(ocx + 3, ocy - 1, sent_this_frame)
         end
-        local ring3_pri = host_priority and (ctx.is_host and 8 or 9) or 3
-        net.proxy_bin_send(KEY_WORLD_END, string.char(ring3_pri) .. next_pos_data())
+        net.proxy_bin_send(KEY_WORLD_END, string.char(get_outer_priority()) .. next_pos_data())
         iter_slow_2 = (iter_slow_2 + 1) % 6
     end
     -- Activity-driven hot fast-lane: re-sync recently modified Ring 1 and Ring 2
@@ -313,25 +330,14 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
         for key, info in pairs(hot_chunks) do
             if info.until_frame < frame then
                 hot_chunks[key] = nil
-            elseif not sent_this_frame[key] and pending_resync[key] == nil then
-                local wait_frame = awaiting_resync[key]
-                local blocked = false
-                if wait_frame ~= nil then
-                    if frame - wait_frame < 60 then
-                        blocked = true
-                    else
-                        awaiting_resync[key] = nil
-                    end
-                end
-                if not blocked then
-                    local ring = math.max(math.abs(info.cx - ocx), math.abs(info.cy - ocy))
-                    if ring == 1 or ring == 2 then
-                        candidates[#candidates + 1] = {
-                            cx = info.cx,
-                            cy = info.cy,
-                            ring = ring,
-                        }
-                    end
+            elseif not sent_this_frame[key] and not is_resync_blocked(key, frame) then
+                local ring = math.max(math.abs(info.cx - ocx), math.abs(info.cy - ocy))
+                if ring == 1 or ring == 2 then
+                    candidates[#candidates + 1] = {
+                        cx = info.cx,
+                        cy = info.cy,
+                        ring = ring,
+                    }
                 end
             end
         end
@@ -340,37 +346,25 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
             table.sort(candidates, compare_hot_candidates)
             local take = math.min(count, MAX_HOT_CHUNKS_PER_TICK)
             local start = hot_cursor % count
-            local hot_ring1 = {}
-            local hot_ring2 = {}
+            local hot_by_ring = { {}, {} }
             for i = 0, take - 1 do
                 local cand = candidates[((start + i) % count) + 1]
-                if cand.ring == 1 then
-                    hot_ring1[#hot_ring1 + 1] = cand
-                else
-                    hot_ring2[#hot_ring2 + 1] = cand
-                end
+                local bucket = hot_by_ring[cand.ring]
+                bucket[#bucket + 1] = cand
             end
             hot_cursor = (start + take) % count
-            if #hot_ring1 > 0 then
-                local sent_r1 = false
-                for i = 1, #hot_ring1 do
-                    if send_chunks(hot_ring1[i].cx, hot_ring1[i].cy, sent_this_frame) then
-                        sent_r1 = true
+            for ring = 1, 2 do
+                local bucket = hot_by_ring[ring]
+                if #bucket > 0 then
+                    local sent_any = false
+                    for i = 1, #bucket do
+                        if send_chunks(bucket[i].cx, bucket[i].cy, sent_this_frame) then
+                            sent_any = true
+                        end
                     end
-                end
-                if sent_r1 then
-                    net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 1, 16)) .. next_pos_data())
-                end
-            end
-            if #hot_ring2 > 0 then
-                local sent_r2 = false
-                for i = 1, #hot_ring2 do
-                    if send_chunks(hot_ring2[i].cx, hot_ring2[i].cy, sent_this_frame) then
-                        sent_r2 = true
+                    if sent_any then
+                        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + ring, 16)) .. next_pos_data())
                     end
-                end
-                if sent_r2 then
-                    net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 2, 16)) .. next_pos_data())
                 end
             end
         end
@@ -421,8 +415,7 @@ local function discover_new_chunks(ocx, ocy, cx, cy, is_notplayer, base_pri, pos
         end
     end
     if sent_any then
-        local host_priority = ctx.proxy_opt.host_world_priority ~= false
-        local discover_pri = base_pri >= 16 and 16 or (host_priority and (ctx.is_host and 8 or 9) or 3)
+        local discover_pri = base_pri >= 16 and 16 or get_outer_priority()
         net.proxy_bin_send(KEY_WORLD_END, string.char(discover_pri) .. pos_data)
     end
     return sent_any
@@ -506,24 +499,16 @@ function world_sync.on_world_update()
         pos_data = tostring(world_num)
     end
     local sent_pos
-    -- When host_world_priority is enabled: Host Rings 0..2 use priority 0..2,
-    -- Client Rings 0..2 use priority 4..6, and offscreen Ring 3 uses 8 (host)
-    -- or 9 (client). When disabled, all peers use 0..2 and Ring 3 uses 3.
-    local host_priority = ctx.proxy_opt.host_world_priority ~= false
-    local base_pri = (host_priority and not ctx.is_host) and 4 or 0
-    if math.abs(cx - ocx) > 2 or math.abs(cy - ocy) > 2 then
-        if ctx.spectating_over_peer_id ~= nil and ctx.spectating_over_peer_id ~= ctx.my_id then
-            base_pri = 16
-            if frame % 3 ~= 2 then
-                sent_pos = get_all_chunks(cx, cy, pos_data, 16, false)
-            else
-                sent_pos = get_all_chunks(ocx, ocy, pos_data, 16, not is_notplayer)
-            end
+    local base_pri = get_base_priority()
+    local is_far_spectating = (math.abs(cx - ocx) > 2 or math.abs(cy - ocy) > 2)
+        and ctx.spectating_over_peer_id ~= nil
+        and ctx.spectating_over_peer_id ~= ctx.my_id
+    if is_far_spectating then
+        base_pri = 16
+        if frame % 3 ~= 2 then
+            sent_pos = get_all_chunks(cx, cy, pos_data, 16, false)
         else
-            if EntityHasTag(ctx.my_player.entity, "ew_notplayer") then
-                base_pri = 16
-            end
-            sent_pos = get_all_chunks(ocx, ocy, pos_data, base_pri, false)
+            sent_pos = get_all_chunks(ocx, ocy, pos_data, 16, not is_notplayer)
         end
     else
         if EntityHasTag(ctx.my_player.entity, "ew_notplayer") then

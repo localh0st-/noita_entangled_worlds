@@ -307,85 +307,45 @@ impl WorldManager {
             let _ = tx.send((*ch, c.clone()));
         }
         let (fx, _) = mpsc::channel::<(ChunkCoord, ChunkData)>();
-        if is_host {
-            (
-                WorldManager {
-                    nice_terraforming: true,
-                    is_host,
-                    my_pos: (i32::MIN / 2, i32::MIN / 2),
-                    cam_pos: (i32::MIN / 2, i32::MIN / 2),
-                    is_notplayer: false,
-                    my_peer_id,
-                    save_state,
-                    inbound_model: Default::default(),
-                    outbound_model: Default::default(),
-                    authority_map: Default::default(),
-                    chunk_storage,
-                    chunk_generator,
-                    chunk_state: Default::default(),
-                    emitted_messages: Default::default(),
-                    current_update: 0,
-                    chunk_last_update: Default::default(),
-                    last_request_priority: Default::default(),
-                    next_apply_epoch: 1,
-                    acked_apply_epoch: 0,
-                    pending_noita_apply: Default::default(),
-                    listener_drift_since: Default::default(),
-                    seen_local_chunks: Default::default(),
-                    pending_state_since: Default::default(),
-                    world_num: 0,
-                    materials: Default::default(),
-                    is_storage_recent: Default::default(),
-                    explosion_pointer: Default::default(),
-                    explosion_data: Default::default(),
-                    explosion_heap: Default::default(),
-                    tx,
-                },
-                rx,
-                recv2,
-                sendm,
-                fx,
-            )
-        } else {
-            (
-                WorldManager {
-                    nice_terraforming: true,
-                    is_host,
-                    my_pos: (i32::MIN / 2, i32::MIN / 2),
-                    cam_pos: (i32::MIN / 2, i32::MIN / 2),
-                    is_notplayer: false,
-                    my_peer_id,
-                    save_state,
-                    inbound_model: Default::default(),
-                    outbound_model: Default::default(),
-                    authority_map: Default::default(),
-                    chunk_storage,
-                    chunk_generator,
-                    chunk_state: Default::default(),
-                    emitted_messages: Default::default(),
-                    current_update: 0,
-                    chunk_last_update: Default::default(),
-                    last_request_priority: Default::default(),
-                    next_apply_epoch: 1,
-                    acked_apply_epoch: 0,
-                    pending_noita_apply: Default::default(),
-                    listener_drift_since: Default::default(),
-                    seen_local_chunks: Default::default(),
-                    pending_state_since: Default::default(),
-                    world_num: 0,
-                    materials: Default::default(),
-                    is_storage_recent: Default::default(),
-                    explosion_pointer: Default::default(),
-                    explosion_data: Default::default(),
-                    explosion_heap: Default::default(),
-                    tx: fx,
-                },
-                rx,
-                recv2,
-                sendm,
-                tx,
-            )
-        }
+        let (manager_tx, returned_tx) = if is_host { (tx, fx) } else { (fx, tx) };
+        (
+            WorldManager {
+                nice_terraforming: true,
+                is_host,
+                my_pos: (i32::MIN / 2, i32::MIN / 2),
+                cam_pos: (i32::MIN / 2, i32::MIN / 2),
+                is_notplayer: false,
+                my_peer_id,
+                save_state,
+                inbound_model: Default::default(),
+                outbound_model: Default::default(),
+                authority_map: Default::default(),
+                chunk_storage,
+                chunk_generator,
+                chunk_state: Default::default(),
+                emitted_messages: Default::default(),
+                current_update: 0,
+                chunk_last_update: Default::default(),
+                last_request_priority: Default::default(),
+                next_apply_epoch: 1,
+                acked_apply_epoch: 0,
+                pending_noita_apply: Default::default(),
+                listener_drift_since: Default::default(),
+                seen_local_chunks: Default::default(),
+                pending_state_since: Default::default(),
+                world_num: 0,
+                materials: Default::default(),
+                is_storage_recent: Default::default(),
+                explosion_pointer: Default::default(),
+                explosion_data: Default::default(),
+                explosion_heap: Default::default(),
+                tx: manager_tx,
+            },
+            rx,
+            recv2,
+            sendm,
+            returned_tx,
+        )
     }
 
     pub(crate) fn get_chunks(&self) -> FxHashMap<ChunkCoord, ChunkData> {
@@ -827,6 +787,13 @@ impl WorldManager {
         self.reconcile_listener_drift(now);
     }
 
+    fn last_request_priority(&self, chunk: ChunkCoord) -> u8 {
+        self.last_request_priority
+            .get(&chunk)
+            .copied()
+            .unwrap_or(255)
+    }
+
     /// Recovers chunks wedged in transient authority/listen handshakes
     /// (`WaitingForAuthority`, `Transfer`, `WantToGetAuth`) after
     /// `PENDING_STATE_TIMEOUT` so a dropped peer or authority race cannot stop
@@ -874,11 +841,7 @@ impl WorldManager {
         }
         for chunk in timed_out_wait {
             self.pending_state_since.remove(&chunk);
-            let priority = self
-                .last_request_priority
-                .get(&chunk)
-                .copied()
-                .unwrap_or(255);
+            let priority = self.last_request_priority(chunk);
             debug!("Retrying stalled WaitingForAuthority for {chunk:?}");
             self.chunk_state.insert(
                 chunk,
@@ -890,11 +853,7 @@ impl WorldManager {
         }
         for chunk in timed_out_transfer {
             self.pending_state_since.remove(&chunk);
-            let priority = self
-                .last_request_priority
-                .get(&chunk)
-                .copied()
-                .unwrap_or(255);
+            let priority = self.last_request_priority(chunk);
             debug!("Retrying stalled Transfer for {chunk:?}");
             self.chunk_state.insert(
                 chunk,
@@ -1641,11 +1600,7 @@ impl WorldManager {
             }
             WorldNetMessage::TransferFailed { chunk } => {
                 debug!("Transfer failed, requesting authority normally");
-                let priority = self
-                    .last_request_priority
-                    .get(&chunk)
-                    .copied()
-                    .unwrap_or(255);
+                let priority = self.last_request_priority(chunk);
                 self.chunk_state.insert(
                     chunk,
                     ChunkState::RequestAuthority {
@@ -1742,7 +1697,7 @@ impl WorldManager {
         }
         for c in aborted_transfers {
             self.pending_state_since.remove(&c);
-            let priority = self.last_request_priority.get(&c).copied().unwrap_or(255);
+            let priority = self.last_request_priority(c);
             self.chunk_state.insert(
                 c,
                 ChunkState::RequestAuthority {
