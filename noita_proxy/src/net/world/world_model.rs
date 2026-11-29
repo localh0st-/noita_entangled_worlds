@@ -39,7 +39,7 @@ pub(crate) struct ChunkData {
 #[derive(Debug, Encode, Decode, Clone)]
 pub(crate) struct ChunkDelta {
     pub chunk_coord: ChunkCoord,
-    runs: Arc<Vec<PixelRun<Option<CompactPixel>>>>,
+    pub(crate) runs: Arc<Vec<PixelRun<Option<CompactPixel>>>>,
 }
 
 impl ChunkData {
