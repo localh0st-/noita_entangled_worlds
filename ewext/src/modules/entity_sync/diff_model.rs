@@ -277,6 +277,7 @@ pub(crate) struct RemoteDiffModel {
     pending_remove: Vec<Lid>,
     pending_death_notify: Vec<(Lid, bool, Option<PeerId>)>,
     peer_id: PeerId,
+    shared_gold_drops: bool,
 }
 
 impl RemoteDiffModel {
@@ -289,7 +290,7 @@ impl RemoteDiffModel {
             .collect();
         self.pending_remove.extend(to_remove)
     }*/
-    pub fn new(peer_id: PeerId) -> Self {
+    pub fn new(peer_id: PeerId, shared_gold_drops: bool) -> Self {
         Self {
             tracked: Default::default(),
             entity_infos: Default::default(),
@@ -300,7 +301,11 @@ impl RemoteDiffModel {
             pending_remove: Default::default(),
             pending_death_notify: Default::default(),
             peer_id,
+            shared_gold_drops,
         }
+    }
+    pub(crate) fn set_shared_gold_drops(&mut self, shared: bool) {
+        self.shared_gold_drops = shared;
     }
     /*pub fn has_gid(&self, gid: Gid) -> bool {
         self.lid_to_gid.iter().any(|(_, g)| *g == gid)
@@ -1751,8 +1756,14 @@ impl RemoteDiffModel {
         for info in diff {
             if let Some(ent) = self.waiting_for_lid.remove(&info.gid) {
                 self.tracked.insert(info.lid, ent);
-                let _ =
-                    init_remote_entity(ent, Some(info.lid), Some(info.gid), false, entity_manager);
+                let _ = init_remote_entity(
+                    ent,
+                    Some(info.lid),
+                    Some(info.gid),
+                    false,
+                    self.shared_gold_drops,
+                    entity_manager,
+                );
                 dont_kill.push(ent);
             }
             self.lid_to_gid.insert(info.lid, info.gid);
@@ -2359,6 +2370,7 @@ impl RemoteDiffModel {
                                 Some(*lid),
                                 self.lid_to_gid.get(lid).copied(),
                                 entity_info.drops_gold,
+                                self.shared_gold_drops,
                                 entity_manager,
                             )?;
                             self.tracked.insert(*lid, entity);
@@ -2569,6 +2581,7 @@ pub fn init_remote_entity(
     lid: Option<Lid>,
     gid: Option<Gid>,
     drops_gold: bool,
+    shared_gold_drops: bool,
     entity_manager: &mut EntityManager,
 ) -> eyre::Result<()> {
     if entity.has_tag("player_unit") {
@@ -2655,7 +2668,7 @@ pub fn init_remote_entity(
     for lua in
         handle.iter_all_components_of_type_including_disabled::<LuaComponent>(ComponentTag::None)
     {
-        if (!drops_gold
+        if ((!drops_gold || shared_gold_drops)
             && lua.script_death().ok() == Some("data/scripts/items/drop_money.lua".into()))
             || [
                 "data/scripts/animals/leader_damage.lua",

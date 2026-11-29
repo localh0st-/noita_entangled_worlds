@@ -931,6 +931,18 @@ pub unsafe extern "C" fn luaopen_ewext(lua: *mut lua_State) -> c_int {
             })?
         }
         add_lua_fn!(set_bypass_cache);
+        fn set_shared_gold_drops(lua: LuaState) -> eyre::Result<()> {
+            ExtState::with_global(|state| {
+                state
+                    .modules
+                    .entity_sync
+                    .as_mut()
+                    .ok_or_eyre("No entity sync module loaded")?
+                    .set_shared_gold_drops(lua.to_bool(1));
+                Ok(())
+            })?
+        }
+        add_lua_fn!(set_shared_gold_drops);
     }
     #[cfg(debug_assertions)]
     println!("Initializing ewext - Ok");

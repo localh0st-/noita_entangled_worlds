@@ -32,7 +32,36 @@ function init(entity_id)
         ComponentGetValue2(GetUpdatedComponentID(), "call_init_function")
         and ComponentGetValue2(GetUpdatedComponentID(), "execute_on_added")
     then
-        old(entity_id)
+        if GlobalsGetValue("ew_shared_gold_drops", "0") == "1" then
+            local is_remote = EntityHasTag(entity_id, "ew_remote_chest")
+            local orig_load = EntityLoad
+            local orig_load_cb = EntityLoadCameraBound
+            local function handle_spawn(id)
+                if id ~= nil and id ~= 0 and EntityHasTag(id, "gold_nugget") then
+                    if is_remote then
+                        EntityKill(id)
+                    else
+                        CrossCall("ew_gold_nugget_spawned", id)
+                    end
+                end
+                return id
+            end
+            EntityLoad = function(filename, x, y)
+                return handle_spawn(orig_load(filename, x, y))
+            end
+            EntityLoadCameraBound = function(filename, x, y)
+                return handle_spawn(orig_load_cb(filename, x, y))
+            end
+            local ok, err = pcall(old, entity_id)
+            EntityLoad = orig_load
+            EntityLoadCameraBound = orig_load_cb
+            if not ok then
+                EntityKill(entity_id)
+                error(err)
+            end
+        else
+            old(entity_id)
+        end
         EntityKill(entity_id)
     end
 end

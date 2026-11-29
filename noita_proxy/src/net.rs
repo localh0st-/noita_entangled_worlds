@@ -3,7 +3,7 @@ use bitcode::{Decode, Encode};
 use des::DesManager;
 use image::DynamicImage::ImageRgba8;
 use image::{ImageBuffer, Rgba, RgbaImage};
-use messages::{MessageRequest, NetMsg};
+use messages::{MessageRequest, NetMsg, PlayerRunStatus};
 use omni::OmniPeerId;
 use proxy_opt::ProxyOpt;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fs::{File, create_dir, remove_dir_all};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU16, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::{
@@ -27,6 +27,7 @@ use std::{
 };
 use world::{NoitaWorldUpdate, WorldManager};
 
+use crate::game_settings::WorldSyncPerfPreset;
 use crate::lobby_code::LobbyKind;
 use crate::mod_manager::get_mods;
 use crate::net::world::world_model::chunk::{Pixel, PixelFlags};
@@ -197,6 +198,22 @@ impl NetManagerPaths {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SyncDiagnostics {
+    pub chunks_authority: usize,
+    pub chunks_listening: usize,
+    pub chunks_pending: usize,
+    pub chunks_stored: usize,
+    pub noita_updates_per_sec: u32,
+    pub decode_pending: u32,
+    pub decode_chunks_per_sec: u32,
+    pub decode_last_ms: f32,
+    pub decode_budget_ms: f32,
+    pub decode_native: bool,
+    pub des_stored_entities: usize,
+    pub des_active_authorities: usize,
+}
+
 pub struct NetManagerInit {
     pub my_nickname: String,
     pub save_state: SaveState,
@@ -247,11 +264,21 @@ pub struct NetManager {
     pub chunk_map: Mutex<FxHashMap<ChunkCoord, RgbaImage>>,
     #[allow(clippy::type_complexity)]
     pub players_sprite: Mutex<FxHashMap<OmniPeerId, (Option<WorldPos>, bool, bool, RgbaImage)>>,
+    pub player_run_status: Mutex<FxHashMap<OmniPeerId, PlayerRunStatus>>,
+    pub diagnostics: Mutex<SyncDiagnostics>,
+    pub world_sync_preset: AtomicU8,
+    pub world_sync_preset_dirty: AtomicBool,
     pub reset_map: AtomicBool,
     colors: Mutex<FxHashMap<u16, u32>>,
 }
 
 impl NetManager {
+    pub fn set_world_sync_preset(&self, preset: WorldSyncPerfPreset) {
+        self.world_sync_preset
+            .store(preset.as_u8(), Ordering::Relaxed);
+        self.world_sync_preset_dirty.store(true, Ordering::Relaxed);
+    }
+
     pub fn new(peer: omni::PeerVariant, init: NetManagerInit, audio: AudioSettings) -> Arc<Self> {
         Self {
             peer,
@@ -288,6 +315,10 @@ impl NetManager {
             back_out: Default::default(),
             chunk_map: Default::default(),
             players_sprite: Default::default(),
+            player_run_status: Default::default(),
+            diagnostics: Default::default(),
+            world_sync_preset: AtomicU8::new(WorldSyncPerfPreset::Balanced.as_u8()),
+            world_sync_preset_dirty: AtomicBool::new(false),
             reset_map: AtomicBool::new(false),
             no_chunkmap_to_players: AtomicBool::new(true),
             no_chunkmap: AtomicBool::new(true),
@@ -470,6 +501,8 @@ impl NetManager {
         );
 
         let mut last_world_flush = Instant::now();
+        let mut last_diag_refresh = Instant::now();
+        let mut noita_updates_in_window: u32 = 0;
         while self.continue_running.load(Ordering::Relaxed) {
             if let Some(k) = kind
                 && let Some(n) = self.peer.lobby_id()
@@ -585,19 +618,49 @@ impl NetManager {
                 self.do_message_request(msg)
             }
 
+            if self.world_sync_preset_dirty.swap(false, Ordering::Relaxed) {
+                let preset =
+                    WorldSyncPerfPreset::from_u8(self.world_sync_preset.load(Ordering::Relaxed));
+                state.try_ws_write_option("world_sync_decode_budget_ms", preset.decode_budget_ms());
+                state.try_ws_write_option("world_sync_hot_cap", preset.hot_chunk_cap());
+                state.try_ws_write_option("world_sync_interval", preset.world_sync_interval());
+            }
+
+            let flush_interval_ms =
+                WorldSyncPerfPreset::from_u8(self.world_sync_preset.load(Ordering::Relaxed))
+                    .proxy_flush_ms();
             if state.world.has_pending_ack_epoch()
-                || last_world_flush.elapsed() >= Duration::from_millis(25)
+                || last_world_flush.elapsed() >= Duration::from_millis(flush_interval_ms)
             {
                 let (updates, ack_epoch) = state.world.get_noita_updates();
                 if !updates.is_empty() || ack_epoch.is_some() {
                     last_world_flush = Instant::now();
                 }
+                noita_updates_in_window =
+                    noita_updates_in_window.saturating_add(updates.len() as u32);
                 for update in updates {
                     state.try_ms_write(&ws_encode_proxy_bin(0, &update));
                 }
                 if let Some(epoch) = ack_epoch {
                     state.try_ms_write(&ws_encode_proxy("world_ack", epoch.to_string()));
                 }
+            }
+
+            if last_diag_refresh.elapsed() >= Duration::from_millis(500) {
+                let elapsed_secs = last_diag_refresh.elapsed().as_secs_f32().max(0.001);
+                let updates_per_sec =
+                    (noita_updates_in_window as f32 / elapsed_secs).round() as u32;
+                noita_updates_in_window = 0;
+                last_diag_refresh = Instant::now();
+                let wd = state.world.diagnostics();
+                let mut diag = self.diagnostics.lock().unwrap();
+                diag.chunks_authority = wd.chunks_authority;
+                diag.chunks_listening = wd.chunks_listening;
+                diag.chunks_pending = wd.chunks_pending;
+                diag.chunks_stored = wd.chunks_stored;
+                diag.noita_updates_per_sec = updates_per_sec;
+                diag.des_stored_entities = state.des.stored_entity_count();
+                diag.des_active_authorities = state.des.authority_count();
             }
 
             if state.had_a_disconnect {
@@ -853,10 +916,15 @@ impl NetManager {
                 info!("player kicked: {}", id);
                 state.try_ms_write(&ws_encode_proxy("leave", id.as_hex()));
                 state.world.handle_peer_left(id);
+                self.player_run_status.lock().unwrap().remove(&id);
             }
             NetMsg::EndRun => {
                 state.try_ms_write(&ws_encode_proxy("end_run", self.peer.my_id().to_string()));
+                self.player_run_status.lock().unwrap().clear();
                 self.run_ended_signal.store(true, Ordering::Relaxed);
+            }
+            NetMsg::PlayerRunStatus(status) => {
+                self.player_run_status.lock().unwrap().insert(src, status);
             }
             NetMsg::StartGame { settings, init } => {
                 *self.settings.lock().unwrap() = settings;
@@ -907,6 +975,15 @@ impl NetManager {
                         ),
                         Reliability::Reliable,
                     );
+                    if let Some(status) = self
+                        .player_run_status
+                        .lock()
+                        .unwrap()
+                        .get(&self.peer.my_id())
+                        .cloned()
+                    {
+                        self.send(id, &NetMsg::PlayerRunStatus(status), Reliability::Reliable);
+                    }
                 }
             }
             NetMsg::Kick => self.back_out.store(true, Ordering::Relaxed),
@@ -1067,6 +1144,10 @@ impl NetManager {
         );
         state.try_ws_write_option("share_gold", settings.share_gold.unwrap_or(def.share_gold));
         state.try_ws_write_option(
+            "shared_gold_drops",
+            settings.shared_gold_drops.unwrap_or(def.shared_gold_drops),
+        );
+        state.try_ws_write_option(
             "same_loadout",
             settings.same_loadout.unwrap_or(def.same_loadout),
         );
@@ -1200,6 +1281,14 @@ impl NetManager {
         state.try_ws_write_option("perk_ban_list", perk_ban_list.as_str());
         state.try_ws_write_option("spell_ban_list", spell_ban_list.as_str());
         state.try_ws_write_option("disabled_globals", disabled_globals.as_str());
+        let perf_preset =
+            WorldSyncPerfPreset::from_u8(self.world_sync_preset.load(Ordering::Relaxed));
+        state.try_ws_write_option(
+            "world_sync_decode_budget_ms",
+            perf_preset.decode_budget_ms(),
+        );
+        state.try_ws_write_option("world_sync_hot_cap", perf_preset.hot_chunk_cap());
+        state.try_ws_write_option("world_sync_interval", perf_preset.world_sync_interval());
         state.try_ws_write_option(
             "disable_kummitus",
             settings.disable_kummitus.unwrap_or(def.disable_kummitus),
@@ -1421,6 +1510,7 @@ impl NetManager {
                 state.world.reset();
                 state.des.reset();
                 state.flags.clear();
+                self.player_run_status.lock().unwrap().clear();
                 self.reset_map.store(true, Ordering::Relaxed);
             }
             Some("material_list") => {
@@ -1569,6 +1659,67 @@ impl NetManager {
                     state.world.resync_chunk(ChunkCoord(cx, cy));
                 }
             }
+            Some("run_status") => {
+                let biome = msg
+                    .next()
+                    .map(|s| s.replace('~', " "))
+                    .unwrap_or_else(|| "Unknown".to_string());
+                let orbs: u32 = msg.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let bosses: Vec<String> = msg
+                    .next()
+                    .filter(|s| *s != "-")
+                    .map(|s| {
+                        s.split(',')
+                            .filter(|b| !b.is_empty())
+                            .map(ToString::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let perks: Vec<(String, u32)> = msg
+                    .next()
+                    .filter(|s| *s != "-")
+                    .map(|s| {
+                        s.split(',')
+                            .filter_map(|entry| {
+                                let (id, cnt) = entry.split_once(':')?;
+                                let count = cnt.parse::<u32>().ok()?;
+                                Some((id.to_string(), count))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let status = PlayerRunStatus {
+                    biome,
+                    orbs,
+                    bosses,
+                    perks,
+                };
+                let my_id = self.peer.my_id();
+                let changed = {
+                    let mut map = self.player_run_status.lock().unwrap();
+                    let changed = map.get(&my_id) != Some(&status);
+                    if changed {
+                        map.insert(my_id, status.clone());
+                    }
+                    changed
+                };
+                if changed {
+                    self.broadcast(&NetMsg::PlayerRunStatus(status), Reliability::Reliable);
+                }
+            }
+            Some("sync_diag") => {
+                let pending: u32 = msg.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let cps: u32 = msg.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let last_tenths: u32 = msg.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let native: bool = msg.next().is_some_and(|s| s == "1");
+                let budget_tenths: u32 = msg.next().and_then(|s| s.parse().ok()).unwrap_or(40);
+                let mut diag = self.diagnostics.lock().unwrap();
+                diag.decode_pending = pending;
+                diag.decode_chunks_per_sec = cps;
+                diag.decode_last_ms = last_tenths as f32 / 10.0;
+                diag.decode_native = native;
+                diag.decode_budget_ms = budget_tenths as f32 / 10.0;
+            }
             Some("flush") => self.peer.flush(),
             key => {
                 error!("Unknown msg from mod: {:?}", key)
@@ -1620,6 +1771,7 @@ impl NetManager {
             state.world.reset();
             state.des.reset();
             state.flags.clear();
+            self.player_run_status.lock().unwrap().clear();
             self.reset_map.store(true, Ordering::Relaxed);
             self.dirty.store(false, Ordering::Relaxed);
         }

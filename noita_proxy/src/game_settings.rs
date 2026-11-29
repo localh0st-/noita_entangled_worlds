@@ -1,12 +1,223 @@
 use bitcode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
-use eframe::egui::{Color32, DragValue, Slider, TextEdit, Ui};
+use eframe::egui::{self, Color32, DragValue, Slider, TextEdit, Ui};
 
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::str::FromStr;
 
 use super::tr;
+
+pub const KNOWN_GLOBAL_PERKS: &[(&str, &str)] = &[
+    ("NO_MORE_SHUFFLE", "No More Shuffle"),
+    ("UNLIMITED_SPELLS", "Unlimited Spells"),
+    ("TRICK_BLOOD_MONEY", "Trick Blood Money"),
+    ("GOLD_IS_FOREVER", "Gold Is Forever"),
+    ("EXTRA_MONEY", "Greed (Extra Money)"),
+    ("EXTRA_MONEY_TRICK_KILL", "Trick Greed"),
+    ("PEACE_WITH_GODS", "Peace With Gods"),
+    ("EXTRA_SHOP_ITEM", "Extra Item in Holy Mountain"),
+    ("EXTRA_PERK", "Extra Perk in Holy Mountain"),
+    ("GENOME_MORE_LOVE", "More Love"),
+    ("GENOME_MORE_HATRED", "More Hatred"),
+    ("GLOBAL_GORE", "More Blood (Global Gore)"),
+];
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorldSyncPerfPreset {
+    Smooth,
+    #[default]
+    Balanced,
+    Fast,
+}
+
+impl WorldSyncPerfPreset {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Smooth => 0,
+            Self::Balanced => 1,
+            Self::Fast => 2,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Smooth,
+            2 => Self::Fast,
+            _ => Self::Balanced,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Smooth => "Smooth (low CPU)",
+            Self::Balanced => "Balanced",
+            Self::Fast => "Fast (high fidelity)",
+        }
+    }
+
+    pub fn proxy_flush_ms(self) -> u64 {
+        match self {
+            Self::Smooth => 40,
+            Self::Balanced => 25,
+            Self::Fast => 16,
+        }
+    }
+
+    pub fn decode_budget_ms(self) -> f32 {
+        match self {
+            Self::Smooth => 2.5,
+            Self::Balanced => 4.0,
+            Self::Fast => 7.0,
+        }
+    }
+
+    pub fn hot_chunk_cap(self) -> u32 {
+        match self {
+            Self::Smooth => 2,
+            Self::Balanced => 4,
+            Self::Fast => 6,
+        }
+    }
+
+    pub fn world_sync_interval(self) -> u32 {
+        match self {
+            Self::Smooth => 6,
+            Self::Balanced => 4,
+            Self::Fast => 2,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct SettingsPreset {
+    pub name: String,
+    pub settings: GameSettings,
+}
+
+pub fn builtin_settings_presets() -> Vec<SettingsPreset> {
+    vec![
+        SettingsPreset {
+            name: "Standard Co-op".to_string(),
+            settings: GameSettings::default(),
+        },
+        SettingsPreset {
+            name: "Shared Health".to_string(),
+            settings: GameSettings {
+                game_mode: Some(GameMode::SharedHealth),
+                share_gold: Some(true),
+                ..Default::default()
+            },
+        },
+        SettingsPreset {
+            name: "Hardcore Permadeath".to_string(),
+            settings: GameSettings {
+                game_mode: Some(GameMode::LocalHealth(LocalHealthMode::PermaDeath)),
+                friendly_fire: Some(true),
+                ..Default::default()
+            },
+        },
+        SettingsPreset {
+            name: "PvP Arena".to_string(),
+            settings: GameSettings {
+                game_mode: Some(GameMode::LocalHealth(LocalHealthMode::PvP)),
+                friendly_fire: Some(true),
+                ..Default::default()
+            },
+        },
+    ]
+}
+
+pub fn parse_csv_ids(raw: &str) -> BTreeSet<String> {
+    raw.split(',')
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub fn format_csv_ids(ids: &BTreeSet<String>) -> String {
+    ids.iter().cloned().collect::<Vec<_>>().join(",")
+}
+
+pub fn set_csv_id(raw: &str, id: &str, present: bool) -> String {
+    let mut set = parse_csv_ids(raw);
+    let upper = id.trim().to_ascii_uppercase();
+    if present {
+        set.insert(upper);
+    } else {
+        set.remove(&upper);
+    }
+    format_csv_ids(&set)
+}
+
+pub fn show_presets_bar(
+    ui: &mut Ui,
+    game_settings: &mut GameSettings,
+    custom_presets: &mut Vec<SettingsPreset>,
+    preset_name_buf: &mut String,
+) {
+    let builtins = builtin_settings_presets();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Presets:");
+        egui::ComboBox::from_id_salt("game_settings_preset_combo")
+            .selected_text("Load preset...")
+            .show_ui(ui, |ui| {
+                ui.label("Built-in");
+                for preset in &builtins {
+                    if ui.selectable_label(false, &preset.name).clicked() {
+                        let seed = game_settings.seed;
+                        let world_num = game_settings.world_num;
+                        *game_settings = preset.settings.clone();
+                        game_settings.seed = seed;
+                        game_settings.world_num = world_num;
+                    }
+                }
+                if !custom_presets.is_empty() {
+                    ui.separator();
+                    ui.label("Saved");
+                    for preset in custom_presets.iter() {
+                        if ui.selectable_label(false, &preset.name).clicked() {
+                            let seed = game_settings.seed;
+                            let world_num = game_settings.world_num;
+                            *game_settings = preset.settings.clone();
+                            game_settings.seed = seed;
+                            game_settings.world_num = world_num;
+                            *preset_name_buf = preset.name.clone();
+                        }
+                    }
+                }
+            });
+        ui.add_sized(
+            [130.0, 20.0],
+            TextEdit::singleline(preset_name_buf).hint_text("Preset name..."),
+        );
+        let trimmed = preset_name_buf.trim().to_string();
+        if ui
+            .add_enabled(!trimmed.is_empty(), egui::Button::new("Save"))
+            .clicked()
+        {
+            let mut saved = game_settings.clone();
+            saved.seed = 0;
+            saved.world_num = 0;
+            if let Some(existing) = custom_presets.iter_mut().find(|p| p.name == trimmed) {
+                existing.settings = saved;
+            } else {
+                custom_presets.push(SettingsPreset {
+                    name: trimmed.clone(),
+                    settings: saved,
+                });
+            }
+        }
+        if let Some(pos) = custom_presets.iter().position(|p| p.name == trimmed)
+            && ui.button("Delete").clicked()
+        {
+            custom_presets.remove(pos);
+            preset_name_buf.clear();
+        }
+    });
+    ui.separator();
+}
 
 #[derive(Debug, Decode, Encode, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
@@ -31,6 +242,7 @@ pub struct GameSettings {
     pub spell_ban_list: Option<String>,
     pub physics_damage: Option<bool>,
     pub share_gold: Option<bool>,
+    pub shared_gold_drops: Option<bool>,
     pub nice_terraforming: Option<bool>,
     pub host_world_priority: Option<bool>,
     pub same_loadout: Option<bool>,
@@ -66,6 +278,7 @@ pub struct DefaultSettings {
     pub spell_ban_list: String,
     pub physics_damage: bool,
     pub share_gold: bool,
+    pub shared_gold_drops: bool,
     pub nice_terraforming: bool,
     pub host_world_priority: bool,
     pub same_loadout: bool,
@@ -104,6 +317,7 @@ impl Default for DefaultSettings {
             spell_ban_list: String::new(),
             physics_damage: true,
             share_gold: false,
+            shared_gold_drops: false,
             nice_terraforming: true,
             host_world_priority: true,
             same_loadout: false,
@@ -524,6 +738,20 @@ impl GameSettings {
                 }
             }
             {
+                let mut temp = game_settings
+                    .shared_gold_drops
+                    .unwrap_or(def.shared_gold_drops);
+                if ui
+                    .checkbox(&mut temp, "Shared gold drops (first pickup wins)")
+                    .on_hover_text(
+                        "Dropped gold nuggets appear for all players, but each nugget can only be picked up once. Recommended with Share Gold to prevent duping.",
+                    )
+                    .changed()
+                {
+                    game_settings.shared_gold_drops = Some(temp)
+                }
+            }
+            {
                 let mut temp = game_settings.same_loadout.unwrap_or(def.same_loadout);
                 if ui
                     .checkbox(&mut temp, tr("Player-have-same-starting-loadout"))
@@ -572,11 +800,46 @@ impl GameSettings {
                 }
             }
             {
-                let mut temp = game_settings
+                let raw_disabled = game_settings
                     .disabled_globals
                     .clone()
                     .unwrap_or(def.disabled_globals);
-                ui.label("global perks to ignore, by internal names, comma separated, will cause undefined behaviour do not report issues, find list in perk_fns.lua");
+                let disabled_set = parse_csv_ids(&raw_disabled);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Shared global perks:");
+                    if ui.small_button("Share all").clicked() {
+                        let mut updated = disabled_set.clone();
+                        for (id, _) in KNOWN_GLOBAL_PERKS {
+                            updated.remove(*id);
+                        }
+                        game_settings.disabled_globals = Some(format_csv_ids(&updated));
+                    }
+                    if ui.small_button("Ignore all").clicked() {
+                        let mut updated = disabled_set.clone();
+                        for (id, _) in KNOWN_GLOBAL_PERKS {
+                            updated.insert((*id).to_string());
+                        }
+                        game_settings.disabled_globals = Some(format_csv_ids(&updated));
+                    }
+                });
+                egui::Grid::new("global_perks_checklist")
+                    .num_columns(2)
+                    .spacing([12.0, 2.0])
+                    .show(ui, |ui| {
+                        for (idx, (id, label)) in KNOWN_GLOBAL_PERKS.iter().enumerate() {
+                            let mut shared = !disabled_set.contains(*id);
+                            if ui.checkbox(&mut shared, *label).changed() {
+                                let updated = set_csv_id(&raw_disabled, id, !shared);
+                                game_settings.disabled_globals = Some(updated);
+                            }
+                            if idx % 2 == 1 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                let mut temp = game_settings.disabled_globals.clone().unwrap_or_default();
+                ui.label("Global perks to ignore (raw CSV, supports modded IDs):");
                 if ui
                     .add_sized(
                         [ui.available_width() - 30.0, 20.0],
@@ -591,5 +854,37 @@ impl GameSettings {
                 *game_settings = GameSettings::default()
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_id_helpers_toggle_and_normalize() {
+        let s = set_csv_id("no_more_shuffle, PEACE_WITH_GODS ", "EXTRA_MONEY", true);
+        let set = parse_csv_ids(&s);
+        assert!(set.contains("NO_MORE_SHUFFLE"));
+        assert!(set.contains("PEACE_WITH_GODS"));
+        assert!(set.contains("EXTRA_MONEY"));
+
+        let removed = set_csv_id(&s, "peace_with_gods", false);
+        let set2 = parse_csv_ids(&removed);
+        assert!(!set2.contains("PEACE_WITH_GODS"));
+        assert!(set2.contains("NO_MORE_SHUFFLE"));
+    }
+
+    #[test]
+    fn world_sync_perf_preset_roundtrip() {
+        for preset in [
+            WorldSyncPerfPreset::Smooth,
+            WorldSyncPerfPreset::Balanced,
+            WorldSyncPerfPreset::Fast,
+        ] {
+            assert_eq!(WorldSyncPerfPreset::from_u8(preset.as_u8()), preset);
+            assert!(preset.decode_budget_ms() > 0.0);
+            assert!(preset.proxy_flush_ms() > 0);
+        }
     }
 }

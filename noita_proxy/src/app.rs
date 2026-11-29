@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, exit},
     sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use arboard::Clipboard;
@@ -34,18 +34,19 @@ use crate::{
         },
         releases::Version,
         save_paths::SavePaths,
-        save_slots::SaveSlotManager,
+        save_slots::{SaveSlotManager, format_relative_age},
         save_state::SaveState,
         self_restart::SelfRestarter,
         self_update,
         settings::Settings,
     },
     cli::Args,
+    game_settings::{SettingsPreset, WorldSyncPerfPreset, show_presets_bar},
     lang::{set_current_locale, tr},
     lobby_code::{LobbyCode, LobbyError, LobbyKind},
     net::{
         NetManager, NetManagerInit, NetManagerPaths, RunInfo,
-        messages::NetMsg,
+        messages::{NetMsg, PlayerRunStatus},
         omni::{OmniPeerId, PeerVariant},
         steam_networking,
     },
@@ -85,7 +86,7 @@ enum ConnectedMenu {
     Settings,
     Mods,
     BanList,
-    ConnectionInfo,
+    Diagnostics,
     VoIP,
     Map,
     NoitaLog,
@@ -121,6 +122,12 @@ pub struct AppSavedState {
     pub allow_friends: bool,
     #[serde(default = "default_true")]
     pub protect_singleplayer_save: bool,
+    #[serde(default)]
+    pub settings_presets: Vec<SettingsPreset>,
+    #[serde(default)]
+    pub world_sync_preset: WorldSyncPerfPreset,
+    #[serde(default)]
+    pub show_live_diag_bar: bool,
 }
 
 impl Default for AppSavedState {
@@ -139,6 +146,9 @@ impl Default for AppSavedState {
             public_lobby: false,
             allow_friends: true,
             protect_singleplayer_save: true,
+            settings_presets: Vec::new(),
+            world_sync_preset: WorldSyncPerfPreset::default(),
+            show_live_diag_bar: false,
         }
     }
 }
@@ -168,6 +178,7 @@ pub struct App {
     connected_menu: ConnectedMenu,
     show_host_settings: bool,
     show_audio_settings: bool,
+    preset_name_buf: String,
     running_on_steamdeck: bool,
     copied_lobby: bool,
     my_lobby_kind: LobbyKind,
@@ -296,6 +307,7 @@ impl App {
             connected_menu: ConnectedMenu::Normal,
             show_host_settings: false,
             show_audio_settings: false,
+            preset_name_buf: String::new(),
             running_on_steamdeck,
             copied_lobby: true,
             my_lobby_kind,
@@ -394,6 +406,7 @@ impl App {
 
     fn change_state_to_netman(&mut self, netman: Arc<NetManager>, player_path: PathBuf) {
         self.copied_lobby = false;
+        netman.set_world_sync_preset(self.app_saved_state.world_sync_preset);
         let handle = netman.clone().start(player_path);
         self.state = AppState::ConnectedLobby {
             netman: NetManStopOnDrop(netman, Some(handle)),
@@ -603,6 +616,12 @@ impl App {
                                 self.show_host_settings = !self.show_host_settings
                             }
                             if self.show_host_settings {
+                                show_presets_bar(
+                                    ui,
+                                    &mut self.app_saved_state.game_settings,
+                                    &mut self.app_saved_state.settings_presets,
+                                    &mut self.preset_name_buf,
+                                );
                                 self.app_saved_state.game_settings.show_editor(ui, true)
                             }
                             if ui.button("Show audio settings").clicked() {
@@ -874,6 +893,7 @@ impl App {
             &mut self.app_saved_state.random_ports,
             tr("connect_settings_random_ports"),
         );
+        show_world_sync_preset_selector(ui, &mut self.app_saved_state.world_sync_preset);
         if self.player_image.width() == 1 {
             self.player_image = image::open(self.paths.noita_quantew_player_spritesheet())
                 .unwrap_or(ImageRgba8(RgbaImage::new(20, 20)))
@@ -1089,7 +1109,10 @@ impl App {
 
         let active_id = self.save_slots.active_slot_id().to_string();
         let active_name = self.save_slots.active_slot().name.clone();
-        let active_summary = self.save_slots.slot_summary(&active_id);
+        let noita_save = self.paths.noita_save.as_deref();
+        let active_summary = self
+            .save_slots
+            .slot_summary_with_live(&active_id, noita_save);
         let format_slot_label =
             |name: &str, summary: &crate::bookkeeping::save_slots::SlotSummary| {
                 if let Some(seed) = summary.seed {
@@ -1107,7 +1130,7 @@ impl App {
             .width(ui.available_width().max(160.0))
             .show_ui(ui, |ui| {
                 for slot in self.save_slots.slots() {
-                    let summary = self.save_slots.slot_summary(&slot.id);
+                    let summary = self.save_slots.slot_summary_with_live(&slot.id, noita_save);
                     let label = format_slot_label(&slot.name, &summary);
                     if ui.selectable_label(slot.id == active_id, label).clicked()
                         && slot.id != active_id
@@ -1116,6 +1139,26 @@ impl App {
                     }
                 }
             });
+
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut meta_parts = Vec::new();
+        if let Some(seed) = active_summary.seed {
+            meta_parts.push(format!("Seed: {seed}"));
+        }
+        if let Some(orbs) = active_summary.orb_count {
+            meta_parts.push(format!("Orbs: {orbs}"));
+        }
+        if let Some(ts) = active_summary.last_played_secs {
+            meta_parts.push(format!("Played: {}", format_relative_age(ts, now_secs)));
+        }
+        if meta_parts.is_empty() {
+            ui.small("Fresh slot - ready for a new run");
+        } else {
+            ui.small(meta_parts.join("  |  "));
+        }
 
         if let Some(new_id) = newly_selected {
             self.save_slots.select_slot(&new_id);
@@ -1269,15 +1312,31 @@ impl App {
         let local_connected = netman.local_connected.load(Ordering::Relaxed);
         egui::TopBottomPanel::bottom("noita_status").show(ctx, |ui| {
             ui.add_space(3.0);
-            if accept_local {
-                if local_connected {
-                    ui.colored_label(Color32::GREEN, tr("noita_connected"));
+            ui.horizontal(|ui| {
+                if accept_local {
+                    if local_connected {
+                        ui.colored_label(Color32::GREEN, tr("noita_connected"));
+                    } else {
+                        ui.colored_label(Color32::YELLOW, tr("noita_can_connect"));
+                    }
                 } else {
-                    ui.colored_label(Color32::YELLOW, tr("noita_can_connect"));
+                    ui.label(tr("noita_not_yet"));
                 }
-            } else {
-                ui.label(tr("noita_not_yet"));
-            }
+                if self.app_saved_state.show_live_diag_bar {
+                    let diag = netman.diagnostics.lock().unwrap().clone();
+                    ui.separator();
+                    ui.small(format!(
+                        "Chunks A:{} L:{} P:{} | In: {}/s | Decode: {:.1}ms ({}q) | DES: {}",
+                        diag.chunks_authority,
+                        diag.chunks_listening,
+                        diag.chunks_pending,
+                        diag.noita_updates_per_sec,
+                        diag.decode_last_ms,
+                        diag.decode_pending,
+                        diag.des_stored_entities,
+                    ));
+                }
+            });
         });
         egui::SidePanel::left("players")
             .resizable(false)
@@ -1313,13 +1372,11 @@ impl App {
                     ConnectedMenu::ProxyLog,
                     "Proxy Log",
                 );
-                if netman.peer.is_steam() {
-                    ui.selectable_value(
-                        &mut self.connected_menu,
-                        ConnectedMenu::ConnectionInfo,
-                        "Connection Info",
-                    );
-                }
+                ui.selectable_value(
+                    &mut self.connected_menu,
+                    ConnectedMenu::Diagnostics,
+                    "Diagnostics",
+                );
                 if !netman.ban_list.lock().unwrap().is_empty() {
                     ui.selectable_value(
                         &mut self.connected_menu,
@@ -1404,6 +1461,8 @@ impl App {
                         ui.label("requires noita restart")
                     });
                     ui.add_space(15.0);
+                    show_run_progress_card(ui, netman);
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.label(format!("Save slot: {}", self.save_slots.active_slot().name));
                         if self.app_saved_state.protect_singleplayer_save {
@@ -1530,27 +1589,91 @@ impl App {
                 ConnectedMenu::Settings => {
                     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                         if netman.peer.is_host() {
+                            show_presets_bar(
+                                ui,
+                                &mut self.app_saved_state.game_settings,
+                                &mut self.app_saved_state.settings_presets,
+                                &mut self.preset_name_buf,
+                            );
                             self.app_saved_state.game_settings.show_editor(ui, true);
                         } else {
                             netman.settings.lock().unwrap().show_editor(ui, false);
                         }
                     });
                 }
-                ConnectedMenu::ConnectionInfo => match &netman.peer {
-                    PeerVariant::Tangled(_) => {
-                        ui.label("No connection info available in tangled mode");
-                    }
-                    PeerVariant::Steam(peer) => {
-                        let steam = self.steam_state.as_ref().unwrap();
-                        let report = peer.generate_report();
-                        egui::Grid::new("Conn status grid")
+                ConnectedMenu::Diagnostics => {
+                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                        ui.heading("World Sync & Performance");
+                        if show_world_sync_preset_selector(
+                            ui,
+                            &mut self.app_saved_state.world_sync_preset,
+                        ) {
+                            netman.set_world_sync_preset(self.app_saved_state.world_sync_preset);
+                        }
+                        ui.checkbox(
+                            &mut self.app_saved_state.show_live_diag_bar,
+                            "Show live diagnostics in bottom status bar",
+                        );
+                        ui.add_space(6.0);
+                        let diag = netman.diagnostics.lock().unwrap().clone();
+                        egui::Grid::new("sync_diag_grid")
                             .striped(true)
                             .show(ui, |ui| {
-                                add_per_status_ui(&report, steam, ui);
+                                ui.label("Chunks (Authority / Listening / Pending)");
+                                ui.label(format!(
+                                    "{} / {} / {}",
+                                    diag.chunks_authority,
+                                    diag.chunks_listening,
+                                    diag.chunks_pending
+                                ));
+                                ui.end_row();
+                                ui.label("Host stored chunks");
+                                ui.label(format!("{}", diag.chunks_stored));
+                                ui.end_row();
+                                ui.label("Proxy -> Noita chunk rate");
+                                ui.label(format!("{} chunks/s", diag.noita_updates_per_sec));
+                                ui.end_row();
+                                ui.label("Noita decode mode");
+                                ui.label(if diag.decode_native { "Native" } else { "Lua" });
+                                ui.end_row();
+                                ui.label("Noita decode queue / rate");
+                                ui.label(format!(
+                                    "{} queued ({} chunks/s)",
+                                    diag.decode_pending, diag.decode_chunks_per_sec
+                                ));
+                                ui.end_row();
+                                ui.label("Noita last decode time / budget");
+                                ui.label(format!(
+                                    "{:.1} ms / {:.1} ms",
+                                    diag.decode_last_ms, diag.decode_budget_ms
+                                ));
+                                ui.end_row();
+                                ui.label("DES entities (stored / active owners)");
+                                ui.label(format!(
+                                    "{} / {}",
+                                    diag.des_stored_entities, diag.des_active_authorities
+                                ));
+                                ui.end_row();
                             });
-                        ctx.request_repaint_after(Duration::from_millis(16));
-                    }
-                },
+                        ui.add_space(12.0);
+                        ui.heading("Network / Connection Info");
+                        match &netman.peer {
+                            PeerVariant::Tangled(_) => {
+                                ui.label("Per-peer Steam stats unavailable in IP (Tangled) mode.");
+                            }
+                            PeerVariant::Steam(peer) => {
+                                let steam = self.steam_state.as_ref().unwrap();
+                                let report = peer.generate_report();
+                                egui::Grid::new("Conn status grid")
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        add_per_status_ui(&report, steam, ui);
+                                    });
+                            }
+                        }
+                        ctx.request_repaint_after(Duration::from_millis(250));
+                    });
+                }
                 ConnectedMenu::VoIP => {
                     let mut save = self.audio.show_ui(ui, false);
                     for peer in netman.peer.iter_peer_ids() {
@@ -1882,16 +2005,21 @@ fn show_player_list(ui: &mut Ui, netman: &mut NetManStopOnDrop) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         let nicknames = netman.nicknames.lock().unwrap().clone();
         let minas = netman.minas.lock().unwrap().clone();
+        let statuses = netman.player_run_status.lock().unwrap().clone();
         for peer in netman.peer.iter_peer_ids().clone() {
             let role = peer_role(peer, netman);
             let peer_str = peer.to_string().clone();
             let username = nicknames.get(&peer).unwrap_or(&peer_str);
             let mina = minas.get(&peer);
+            let status = statuses.get(&peer);
             ui.group(|ui| {
                 if let Some(img) = mina {
-                    display_with_labels(img.clone(), ui, username, &role, netman, peer)
+                    display_with_labels(img.clone(), ui, username, &role, status, netman, peer)
                 } else {
                     ui.label(username);
+                    if let Some(st) = status {
+                        ui.small(&st.biome);
+                    }
                     if peer != netman.peer.my_id() {
                         ui.horizontal(|ui| {
                             if mina.is_some() {
@@ -1910,6 +2038,9 @@ fn show_player_list(ui: &mut Ui, netman: &mut NetManStopOnDrop) {
                             }
                         });
                     }
+                    if let Some(st) = status {
+                        show_player_perks_dropdown(ui, peer, st);
+                    }
                 }
             });
         }
@@ -1921,6 +2052,7 @@ fn display_with_labels(
     ui: &mut Ui,
     label_top: &str,
     label_bottom: &str,
+    status: Option<&PlayerRunStatus>,
     netman: &mut NetManStopOnDrop,
     peer: OmniPeerId,
 ) {
@@ -1946,9 +2078,138 @@ fn display_with_labels(
                 }
                 ui.label(RichText::new(label_top).size(14.0));
                 ui.label(RichText::new(label_bottom).size(11.0));
+                if let Some(st) = status {
+                    ui.label(
+                        RichText::new(&st.biome)
+                            .size(11.0)
+                            .color(Color32::LIGHT_GRAY),
+                    );
+                }
             });
-        })
+        });
+        if let Some(st) = status {
+            show_player_perks_dropdown(ui, peer, st);
+        }
     });
+}
+
+fn format_perk_name(id: &str) -> String {
+    id.split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!(
+                    "{}{}",
+                    first.to_ascii_uppercase(),
+                    chars.as_str().to_ascii_lowercase()
+                ),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn show_player_perks_dropdown(ui: &mut Ui, peer: OmniPeerId, status: &PlayerRunStatus) {
+    let total: u32 = status.perks.iter().map(|(_, c)| *c).sum();
+    if total == 0 {
+        return;
+    }
+    ui.push_id(("perks", peer), |ui| {
+        ui.collapsing(format!("Perks ({total})"), |ui| {
+            for (perk_id, count) in &status.perks {
+                let name = format_perk_name(perk_id);
+                if *count > 1 {
+                    ui.small(format!("{name} x{count}"));
+                } else {
+                    ui.small(name);
+                }
+            }
+        });
+    });
+}
+
+const TRACKED_BOSSES: &[(&str, &str)] = &[
+    ("alchemist", "Alchemist"),
+    ("dragon", "Dragon"),
+    ("pit", "Squidward"),
+    ("limbs", "Pyramid"),
+    ("wizard", "Master of Masters"),
+    ("ghost", "Forgotten"),
+    ("gate", "Gate Guardian"),
+    ("meat", "Meat Boss"),
+    ("robot", "Mecha-Kolmi"),
+    ("fish", "Leviathan"),
+    ("deer", "Deer Boss"),
+    ("kolmi", "Kolmisilma"),
+];
+
+fn show_run_progress_card(ui: &mut Ui, netman: &NetManStopOnDrop) {
+    let statuses = netman.player_run_status.lock().unwrap().clone();
+    if statuses.is_empty() {
+        return;
+    }
+    let max_orbs = statuses.values().map(|s| s.orbs).max().unwrap_or(0);
+    let mut defeated = std::collections::HashSet::new();
+    for st in statuses.values() {
+        for boss in &st.bosses {
+            defeated.insert(boss.as_str());
+        }
+    }
+    let boss_count = TRACKED_BOSSES
+        .iter()
+        .filter(|(id, _)| defeated.contains(id))
+        .count();
+    ui.collapsing(
+        format!(
+            "Run Progress - Orbs: {max_orbs} | Bosses: {boss_count}/{}",
+            TRACKED_BOSSES.len()
+        ),
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (id, name) in TRACKED_BOSSES {
+                    let killed = defeated.contains(id);
+                    let color = if killed {
+                        Color32::LIGHT_GREEN
+                    } else {
+                        Color32::GRAY
+                    };
+                    let prefix = if killed { "[x] " } else { "[ ] " };
+                    ui.colored_label(color, format!("{prefix}{name}"));
+                }
+            });
+        },
+    );
+}
+
+fn show_world_sync_preset_selector(ui: &mut Ui, preset: &mut WorldSyncPerfPreset) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("World-sync performance:");
+        egui::ComboBox::from_id_salt("world_sync_perf_preset")
+            .selected_text(preset.label())
+            .show_ui(ui, |ui| {
+                for option in [
+                    WorldSyncPerfPreset::Smooth,
+                    WorldSyncPerfPreset::Balanced,
+                    WorldSyncPerfPreset::Fast,
+                ] {
+                    if ui
+                        .selectable_value(preset, option, option.label())
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+            });
+    })
+    .response
+    .on_hover_text(
+        "Local performance tuning: Smooth reduces CPU spikes during big explosions; \
+         Balanced is the default; Fast updates terrain more frequently on high-end PCs.",
+    );
+    changed
 }
 fn add_per_status_ui(
     report: &steam_networking::ConnectionStatusReport,

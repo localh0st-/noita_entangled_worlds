@@ -30,6 +30,14 @@ use super::{
 
 pub mod world_model;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct WorldDiagnostics {
+    pub chunks_authority: usize,
+    pub chunks_listening: usize,
+    pub chunks_pending: usize,
+    pub chunks_stored: usize,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum WorldUpdateKind {
     Update(NoitaWorldUpdate),
@@ -908,6 +916,32 @@ impl WorldManager {
         });
         for chunk in to_reconcile {
             self.inbound_model.mark_full_write(chunk);
+        }
+    }
+
+    pub(crate) fn diagnostics(&self) -> WorldDiagnostics {
+        let mut chunks_authority = 0;
+        let mut chunks_listening = 0;
+        let mut chunks_pending = 0;
+        for state in self.chunk_state.values() {
+            match state {
+                ChunkState::Authority { .. } => chunks_authority += 1,
+                ChunkState::Listening { .. } | ChunkState::WantToGetAuth { .. } => {
+                    chunks_listening += 1;
+                }
+                ChunkState::RequestAuthority { .. }
+                | ChunkState::WaitingForAuthority
+                | ChunkState::Transfer { .. } => {
+                    chunks_pending += 1;
+                }
+                ChunkState::UnloadPending => {}
+            }
+        }
+        WorldDiagnostics {
+            chunks_authority,
+            chunks_listening,
+            chunks_pending,
+            chunks_stored: self.chunk_storage.len(),
         }
     }
 

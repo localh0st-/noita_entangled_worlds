@@ -12,6 +12,14 @@ pub(crate) struct MessageRequest<T> {
     pub(crate) msg: T,
 }
 
+#[derive(Debug, Decode, Encode, Clone, Default, PartialEq, Eq)]
+pub struct PlayerRunStatus {
+    pub biome: String,
+    pub orbs: u32,
+    pub bosses: Vec<String>,
+    pub perks: Vec<(String, u32)>,
+}
+
 #[derive(Debug, Decode, Encode, Clone)]
 pub(crate) enum NetMsg {
     Welcome,
@@ -38,6 +46,7 @@ pub(crate) enum NetMsg {
     AudioData(Vec<Vec<u8>>, bool, i32, i32, f32),
     MapData(FxHashMap<ChunkCoord, ChunkData>),
     MatData(FxHashMap<u16, u32>),
+    PlayerRunStatus(PlayerRunStatus),
 }
 
 impl From<MessageRequest<WorldNetMessage>> for MessageRequest<NetMsg> {

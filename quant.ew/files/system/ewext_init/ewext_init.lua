@@ -37,6 +37,8 @@ function module.on_world_initialized()
     ewext.set_log(log)
     bypass_cache = ModSettingGet("quant.ew.cache") or false
     ewext.set_bypass_cache(bypass_cache)
+    ewext.set_shared_gold_drops(ctx.proxy_opt.shared_gold_drops or false)
+    GlobalsSetValue("ew_shared_gold_drops", ctx.proxy_opt.shared_gold_drops and "1" or "0")
 end
 
 local function oh_another_world_state(entity)

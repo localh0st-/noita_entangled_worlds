@@ -44,6 +44,7 @@ local global_perks = {
     EXTRA_MONEY = true,
     PEACE_WITH_GODS = true,
     EXTRA_SHOP_ITEM = true,
+    EXTRA_PERK = true,
     GENOME_MORE_LOVE = true,
     GENOME_MORE_HATRED = true,
     GLOBAL_GORE = true,

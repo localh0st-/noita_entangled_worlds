@@ -117,6 +117,10 @@ local pending_decode = {}
 local pending_decode_count = 0
 local next_decode_seq = 0
 local pending_world_acks = {}
+local decode_chunks_window = 0
+local decode_chunks_per_sec = 0
+local decode_window_start = 0
+local last_decode_ms = 0
 local last_world_num = nil
 local drain_pending_decodes
 
@@ -363,7 +367,8 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
         local count = #candidates
         if count > 0 then
             table.sort(candidates, compare_hot_candidates)
-            local take = math.min(count, MAX_HOT_CHUNKS_PER_TICK)
+            local hot_cap = tonumber(ctx.proxy_opt.world_sync_hot_cap) or MAX_HOT_CHUNKS_PER_TICK
+            local take = math.min(count, math.max(1, math.floor(hot_cap)))
             local start = hot_cursor % count
             local hot_by_ring = { {}, {} }
             for i = 0, take - 1 do
@@ -446,7 +451,9 @@ function world_sync.on_world_update()
     end
     local frame = GameGetFrameNum()
     if frame % 30 == 0 then
-        int = math.max(1, math.floor((tonumber(ModSettingGet("quant.ew.world_sync")) or 4) + 0.5))
+        local override_int = tonumber(ctx.proxy_opt.world_sync_interval)
+        local raw_int = override_int or tonumber(ModSettingGet("quant.ew.world_sync")) or 4
+        int = math.max(1, math.floor(raw_int + 0.5))
     end
     local world_num = ctx.proxy_opt.world_num
     if last_world_num ~= world_num then
@@ -663,15 +670,29 @@ drain_pending_decodes = function(cx, cy, ocx, ocy, is_notplayer, prune_window)
     if #queue > 1 then
         table.sort(queue, compare_decode_candidates)
     end
+    local budget_ms = tonumber(ctx.proxy_opt.world_sync_decode_budget_ms)
+    local budget_secs = (budget_ms ~= nil and budget_ms > 0) and (budget_ms / 1000.0) or DECODE_BUDGET_SECS
     local decode_start = GameGetRealWorldTimeSinceStarted()
+    local decoded_now = 0
     for i = 1, #queue do
-        if i > 1 and (GameGetRealWorldTimeSinceStarted() - decode_start) >= DECODE_BUDGET_SECS then
+        if i > 1 and (GameGetRealWorldTimeSinceStarted() - decode_start) >= budget_secs then
             break
         end
         local entry = queue[i]
         pending_decode[entry.key] = nil
         pending_decode_count = pending_decode_count - 1
         apply_world_data(entry.datum)
+        decoded_now = decoded_now + 1
+    end
+    local decode_end = GameGetRealWorldTimeSinceStarted()
+    last_decode_ms = (decode_end - decode_start) * 1000.0
+    decode_chunks_window = decode_chunks_window + decoded_now
+    if decode_window_start == 0 then
+        decode_window_start = decode_end
+    elseif decode_end - decode_window_start >= 1.0 then
+        decode_chunks_per_sec = math.floor(decode_chunks_window / (decode_end - decode_window_start) + 0.5)
+        decode_chunks_window = 0
+        decode_window_start = decode_end
     end
     flush_ready_world_acks()
 end
@@ -708,6 +729,18 @@ end
 -- itself cost more than the decode.
 function world_sync.native_decode_stats()
     return last_decoded_pixels, rust_decode_failures, rust_decode_ready
+end
+
+function world_sync.decode_diagnostics()
+    local now = GameGetRealWorldTimeSinceStarted()
+    if decode_window_start ~= 0 and now - decode_window_start >= 1.5 then
+        decode_chunks_per_sec = 0
+        decode_chunks_window = 0
+        decode_window_start = now
+        last_decode_ms = 0
+    end
+    local budget_ms = tonumber(ctx.proxy_opt.world_sync_decode_budget_ms) or (DECODE_BUDGET_SECS * 1000.0)
+    return pending_decode_count, decode_chunks_per_sec, last_decode_ms, rust_decode_ready, budget_ms
 end
 
 net.net_handling.proxy[0] = function(_, value)

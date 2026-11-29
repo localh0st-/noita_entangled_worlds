@@ -1,6 +1,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,43 @@ pub struct SlotSummary {
     pub seed: Option<u64>,
     pub has_proxy_save: bool,
     pub has_noita_save: bool,
+    pub last_played_secs: Option<u64>,
+    pub orb_count: Option<u32>,
+}
+
+pub fn format_relative_age(unix_secs: u64, now_secs: u64) -> String {
+    let diff = now_secs.saturating_sub(unix_secs);
+    if diff < 60 {
+        "just now".to_string()
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86400 {
+        format!("{}h ago", diff / 3600)
+    } else {
+        format!("{}d ago", diff / 86400)
+    }
+}
+
+fn parse_world_state_orbs(world_state_path: &Path) -> Option<u32> {
+    let content = fs::read_to_string(world_state_path).ok()?;
+    let start = content.find("<orbs_found_thisrun")?;
+    let rest = &content[start..];
+    let tag_end = rest.find('>')?;
+    if rest[..tag_end].ends_with('/') {
+        return Some(0);
+    }
+    let body = &rest[tag_end + 1..];
+    let close = body.find("</orbs_found_thisrun>")?;
+    let section = &body[..close];
+    Some(section.matches("<primitive").count() as u32)
+}
+
+fn latest_mtime_secs(paths: &[PathBuf]) -> Option<u64> {
+    paths
+        .iter()
+        .filter_map(|p| fs::metadata(p).ok()?.modified().ok())
+        .filter_map(|t| t.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()))
+        .max()
 }
 
 pub struct SaveSlotManager {
@@ -364,6 +402,14 @@ impl SaveSlotManager {
     }
 
     pub fn slot_summary(&self, slot_id: &str) -> SlotSummary {
+        self.slot_summary_with_live(slot_id, None)
+    }
+
+    pub fn slot_summary_with_live(
+        &self,
+        slot_id: &str,
+        noita_save_root: Option<&Path>,
+    ) -> SlotSummary {
         let proxy_dir = self.slot_proxy_dir(slot_id);
         let run_info_path = proxy_dir.join(format!("{}.bit", RunInfo::FILENAME));
         let seed = fs::read(&run_info_path)
@@ -373,13 +419,29 @@ impl SaveSlotManager {
             .map(|info| info.seed);
         let has_proxy_save = run_info_path.exists();
 
-        let noita_dir = self.slot_noita_save_dir(slot_id);
+        let is_mounted = self
+            .active_session
+            .as_ref()
+            .is_some_and(|m| m.slot_id == slot_id);
+        let noita_dir = match (is_mounted, noita_save_root) {
+            (true, Some(root)) => root.join("save00"),
+            _ => self.slot_noita_save_dir(slot_id),
+        };
         let has_noita_save = dir_has_noita_run(&noita_dir);
+        let world_state_path = noita_dir.join("world_state.xml");
+        let orb_count = parse_world_state_orbs(&world_state_path);
+        let last_played_secs = latest_mtime_secs(&[
+            run_info_path,
+            world_state_path,
+            noita_dir.join("player.xml"),
+        ]);
 
         SlotSummary {
             seed,
             has_proxy_save,
             has_noita_save,
+            last_played_secs,
+            orb_count,
         }
     }
 
@@ -937,6 +999,27 @@ mod tests {
         );
         assert!(!mgr.slot_summary("slot_1").has_noita_save);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn slot_summary_parses_orbs_and_relative_age() {
+        let root = temp_test_dir("slot_summary_rich");
+        let slots_root = root.join("save_slots");
+        let mgr = SaveSlotManager::new(&slots_root, None);
+        let ws = mgr.slot_noita_save_dir("slot_1").join("world_state.xml");
+        write_file(
+            &ws,
+            r#"<Entity><WorldStateComponent><orbs_found_thisrun><primitive>0</primitive><primitive>3</primitive></orbs_found_thisrun></WorldStateComponent></Entity>"#,
+        );
+        let summary = mgr.slot_summary("slot_1");
+        assert!(summary.has_noita_save);
+        assert_eq!(summary.orb_count, Some(2));
+        assert!(summary.last_played_secs.is_some());
+        assert_eq!(format_relative_age(1000, 1020), "just now");
+        assert_eq!(format_relative_age(1000, 1300), "5m ago");
+        assert_eq!(format_relative_age(1000, 8200), "2h ago");
+        assert_eq!(format_relative_age(1000, 173800), "2d ago");
         let _ = fs::remove_dir_all(&root);
     }
 }

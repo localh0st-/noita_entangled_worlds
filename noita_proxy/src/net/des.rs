@@ -214,6 +214,14 @@ impl DesManager {
         mem::take(&mut self.pending_messages)
     }
 
+    pub(crate) fn stored_entity_count(&self) -> usize {
+        self.entity_storage.entities.len()
+    }
+
+    pub(crate) fn authority_count(&self) -> usize {
+        self.authority.len()
+    }
+
     pub(crate) fn reset(&mut self) {
         self.entity_storage = Default::default();
         self.rtree = RTree::default();

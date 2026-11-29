@@ -59,6 +59,7 @@ pub(crate) struct EntitySync {
     remote_index: FxHashMap<PeerId, usize>,
     peer_order: Vec<PeerId>,
     log_performance: bool,
+    shared_gold_drops: bool,
     entity_manager: EntityManager,
     sprite_animations: SpriteAnimations,
 }
@@ -68,6 +69,12 @@ impl EntitySync {
     }
     pub(crate) fn set_bypass_cache(&mut self, bypass: bool) {
         self.entity_manager.set_bypass_cache(bypass);
+    }
+    pub(crate) fn set_shared_gold_drops(&mut self, shared: bool) {
+        self.shared_gold_drops = shared;
+        for remote in self.remote_models.values_mut() {
+            remote.set_shared_gold_drops(shared);
+        }
     }
     /*pub(crate) fn has_gid(&self, gid: Gid) -> bool {
         self.local_diff_model.has_gid(gid) || self.remote_models.values().any(|r| r.has_gid(gid))
@@ -120,6 +127,7 @@ impl Default for EntitySync {
             remote_index: Default::default(),
             peer_order: Vec::new(),
             log_performance: false,
+            shared_gold_drops: false,
             entity_manager: EntityManager::default(),
             sprite_animations: SpriteAnimations::default(),
         }
@@ -232,6 +240,7 @@ impl EntitySync {
                                         None,
                                         None,
                                         *drops_gold,
+                                        self.shared_gold_drops,
                                         &mut self.entity_manager,
                                     )?;
                                     if let Some(damage) = entity
@@ -280,6 +289,7 @@ impl EntitySync {
                             shared::SpawnOnce::Chest(file, rx, ry) => {
                                 if let Ok(ent) = EntityID::load(file, Some(x), Some(y)) {
                                     ent.add_tag("ew_no_enemy_sync")?;
+                                    ent.add_tag("ew_remote_chest")?;
                                     if let Some(file) = ent
                                         .iter_all_components_of_type_including_disabled::<LuaComponent>(
                                             None,
@@ -398,6 +408,9 @@ impl EntitySync {
                     }
                     if let Ok(ent) = EntityID::load(file, Some(x as f64), Some(y as f64)) {
                         ent.add_tag("ew_no_enemy_sync")?;
+                        if source != my_peer_id() {
+                            ent.add_tag("ew_remote_chest")?;
+                        }
                         if let Some(file) = ent
                             .iter_all_components_of_type_including_disabled::<LuaComponent>(None)?
                             .find(|l| {
@@ -472,14 +485,14 @@ impl EntitySync {
             RemoteDes::EntityUpdate(vec) => {
                 self.remote_models
                     .entry(source)
-                    .or_insert(RemoteDiffModel::new(source))
+                    .or_insert_with(|| RemoteDiffModel::new(source, self.shared_gold_drops))
                     .apply_diff(vec, &mut self.entity_manager)?;
             }
             RemoteDes::EntityInit(vec) => {
                 self.dont_kill.extend(
                     self.remote_models
                         .entry(source)
-                        .or_insert(RemoteDiffModel::new(source))
+                        .or_insert_with(|| RemoteDiffModel::new(source, self.shared_gold_drops))
                         .apply_init(vec, &mut self.entity_manager),
                 );
             }
@@ -492,7 +505,7 @@ impl EntitySync {
             RemoteDes::Projectiles(vec) => {
                 self.remote_models
                     .entry(source)
-                    .or_insert(RemoteDiffModel::new(source))
+                    .or_insert_with(|| RemoteDiffModel::new(source, self.shared_gold_drops))
                     .spawn_projectiles(&vec);
             }
             RemoteDes::RequestGrab(lid) => {
