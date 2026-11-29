@@ -5,34 +5,39 @@ local module = {}
 
 local ptt = 0
 
-local BOSS_FLAGS = {
-    { "alchemist", "ew_pf_miniboss_alchemist" },
-    { "dragon", "ew_pf_miniboss_dragon" },
-    { "pit", "ew_pf_miniboss_pit" },
-    { "limbs", "ew_pf_miniboss_limbs" },
-    { "wizard", "ew_pf_miniboss_wizard" },
-    { "ghost", "ew_pf_miniboss_ghost" },
-    { "gate", "ew_pf_miniboss_gate_monsters" },
-    { "meat", "ew_pf_miniboss_meat" },
-    { "robot", "ew_pf_miniboss_robot" },
-    { "fish", "ew_pf_miniboss_fish" },
-    { "deer", "ew_pf_miniboss_islandspirit" },
-    { "kolmi", "ending_game_completed" },
+local BOSS_IDS = {
+    "alchemist",
+    "dragon",
+    "pit",
+    "limbs",
+    "wizard",
+    "ghost",
+    "gate",
+    "meat",
+    "robot",
+    "fish",
+    "deer",
+    "kolmi",
 }
+
+local last_run_status_payload = nil
 
 local function send_run_status(mx, my)
     local raw_biome = BiomeMapGetName(mx, my) or ""
-    local biome = GameTextGetTranslatedOrNot(raw_biome) or ""
+    local biome = ""
+    if raw_biome ~= "" and raw_biome ~= "_EMPTY_" then
+        biome = GameTextGetTranslatedOrNot(raw_biome) or ""
+    end
     biome = string.gsub(biome, "%s+", "~")
-    if biome == "" then
+    if biome == "" or biome == "_EMPTY_" then
         biome = "Unknown"
     end
     local orbs = GameGetOrbCountThisRun() or 0
     local bosses = {}
-    for i = 1, #BOSS_FLAGS do
-        local entry = BOSS_FLAGS[i]
-        if GameHasFlagRun(entry[2]) then
-            bosses[#bosses + 1] = entry[1]
+    for i = 1, #BOSS_IDS do
+        local id = BOSS_IDS[i]
+        if GameHasFlagRun("ew_boss_killed_" .. id) or (id == "kolmi" and GameHasFlagRun("ending_game_completed")) then
+            bosses[#bosses + 1] = id
         end
     end
     local boss_str = #bosses > 0 and table.concat(bosses, ",") or "-"
@@ -45,7 +50,11 @@ local function send_run_status(mx, my)
     end
     table.sort(perks)
     local perk_str = #perks > 0 and table.concat(perks, ",") or "-"
-    net.proxy_send("run_status", biome .. " " .. tostring(orbs) .. " " .. boss_str .. " " .. perk_str)
+    local payload = biome .. " " .. tostring(orbs) .. " " .. boss_str .. " " .. perk_str
+    if payload ~= last_run_status_payload then
+        last_run_status_payload = payload
+        net.proxy_send("run_status", payload)
+    end
 end
 
 local function send_sync_diag()

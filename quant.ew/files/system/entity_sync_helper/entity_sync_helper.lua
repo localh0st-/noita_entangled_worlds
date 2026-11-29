@@ -165,7 +165,30 @@ util.add_cross_call("ew_thrown", function(thrown_item)
     end
 end)
 
+local BOSS_FILES = {
+    ["data/entities/animals/boss_alchemist/boss_alchemist.xml"] = "alchemist",
+    ["data/entities/animals/boss_dragon.xml"] = "dragon",
+    ["data/entities/animals/boss_pit/boss_pit.xml"] = "pit",
+    ["data/entities/animals/boss_limbs/boss_limbs.xml"] = "limbs",
+    ["data/entities/animals/boss_wizard/boss_wizard.xml"] = "wizard",
+    ["data/entities/animals/boss_ghost/boss_ghost.xml"] = "ghost",
+    ["data/entities/animals/boss_meat/boss_meat.xml"] = "meat",
+    ["data/entities/animals/boss_robot/boss_robot.xml"] = "robot",
+    ["data/entities/animals/boss_fish/fish_giga.xml"] = "fish",
+    ["data/entities/animals/boss_spirit/islandspirit.xml"] = "deer",
+    ["data/entities/animals/boss_centipede/boss_centipede.xml"] = "kolmi",
+}
+
 util.add_cross_call("ew_death_notify", function(entity, wait_on_kill, x, y, file, responsible)
+    if file ~= nil then
+        local boss_id = BOSS_FILES[file]
+        if boss_id == nil and string.find(file, "boss_gate_monster_", 1, true) ~= nil then
+            boss_id = "gate"
+        end
+        if boss_id ~= nil then
+            GameAddFlagRun("ew_boss_killed_" .. boss_id)
+        end
+    end
     table.insert(dead, { entity, wait_on_kill, x, y, file, responsible })
 end)
 

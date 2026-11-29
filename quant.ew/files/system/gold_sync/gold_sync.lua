@@ -10,8 +10,11 @@ local pending_out_seen = {}
 
 -- gold_id ("<peer>:<seq>") -> entity_id
 local active_nuggets = {}
--- gold_id -> frame_num when claimed/picked up
+-- gold_id -> true (bounded FIFO so GOLD_IS_FOREVER reloads never re-loot)
 local claimed = {}
+local claimed_order = {}
+local claimed_head = 1
+local claimed_tail = 0
 -- gold_id -> { earned = number, frame = number } for same-frame race resolution
 local local_pickups = {}
 -- gold_id -> { data = tuple, expire_frame = number|nil } for far peers
@@ -20,8 +23,25 @@ local deferred_count = 0
 
 local SPAWN_DIST_SQ = 550 * 550
 local MAX_DEFERRED = 500
-local CLAIM_TTL_FRAMES = 60 * 60 * 2
+local MAX_CLAIMED = 20000
 local RACE_TTL_FRAMES = 60 * 10
+
+local function mark_claimed(gold_id)
+    if claimed[gold_id] then
+        return
+    end
+    claimed[gold_id] = true
+    claimed_tail = claimed_tail + 1
+    claimed_order[claimed_tail] = gold_id
+    if claimed_tail - claimed_head + 1 > MAX_CLAIMED then
+        local oldest = claimed_order[claimed_head]
+        claimed_order[claimed_head] = nil
+        claimed_head = claimed_head + 1
+        if oldest ~= nil then
+            claimed[oldest] = nil
+        end
+    end
+end
 
 local function get_var_comp(ent, name)
     for _, comp in ipairs(EntityGetComponentIncludingDisabled(ent, "VariableStorageComponent") or {}) do
@@ -98,10 +118,10 @@ util.add_cross_call("ew_gold_pickup_begin", function(gold_id)
     if gold_id == nil or gold_id == "" then
         return true
     end
-    if claimed[gold_id] ~= nil then
+    if claimed[gold_id] then
         return false
     end
-    claimed[gold_id] = GameGetFrameNum()
+    mark_claimed(gold_id)
     active_nuggets[gold_id] = nil
     if deferred_spawns[gold_id] ~= nil then
         deferred_spawns[gold_id] = nil
@@ -153,10 +173,7 @@ function rpc.gold_picked(gold_id)
     if gold_id == nil then
         return
     end
-    local frame = GameGetFrameNum()
-    if claimed[gold_id] == nil then
-        claimed[gold_id] = frame
-    end
+    mark_claimed(gold_id)
     if deferred_spawns[gold_id] ~= nil then
         deferred_spawns[gold_id] = nil
         deferred_count = math.max(0, deferred_count - 1)
@@ -187,20 +204,17 @@ function rpc.gold_picked(gold_id)
     end
 end
 
-function module.on_world_initialized()
-    GlobalsSetValue("ew_shared_gold_drops", "1")
-end
-
 function module.on_world_update()
     local frame = GameGetFrameNum()
 
     if #pending_out > 0 then
+        local queued = pending_out
+        pending_out = {}
+        pending_out_seen = {}
         local batch = {}
         local my_id = tostring(ctx.my_id)
-        for i = 1, #pending_out do
-            local ent = pending_out[i]
-            pending_out[i] = nil
-            pending_out_seen[ent] = nil
+        for i = 1, #queued do
+            local ent = queued[i]
             if EntityGetIsAlive(ent) and get_var_comp(ent, "ew_gold_id") == nil then
                 local filename = EntityGetFilename(ent)
                 if filename == nil or filename == "" then
@@ -270,11 +284,6 @@ function module.on_world_update()
         for gold_id, ent in pairs(active_nuggets) do
             if not EntityGetIsAlive(ent) then
                 active_nuggets[gold_id] = nil
-            end
-        end
-        for gold_id, claimed_frame in pairs(claimed) do
-            if frame - claimed_frame > CLAIM_TTL_FRAMES then
-                claimed[gold_id] = nil
             end
         end
         for gold_id, info in pairs(local_pickups) do

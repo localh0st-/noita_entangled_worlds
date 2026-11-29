@@ -452,7 +452,9 @@ function world_sync.on_world_update()
     local frame = GameGetFrameNum()
     if frame % 30 == 0 then
         local override_int = tonumber(ctx.proxy_opt.world_sync_interval)
-        local raw_int = override_int or tonumber(ModSettingGet("quant.ew.world_sync")) or 4
+        local raw_int = (override_int ~= nil and override_int > 0) and override_int
+            or tonumber(ModSettingGet("quant.ew.world_sync"))
+            or 4
         int = math.max(1, math.floor(raw_int + 0.5))
     end
     local world_num = ctx.proxy_opt.world_num

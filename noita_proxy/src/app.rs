@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fmt::Display,
     fs, mem,
     net::SocketAddr,
@@ -34,7 +35,7 @@ use crate::{
         },
         releases::Version,
         save_paths::SavePaths,
-        save_slots::{SaveSlotManager, format_relative_age},
+        save_slots::{SaveSlotManager, SlotSummary, format_relative_age},
         save_state::SaveState,
         self_restart::SelfRestarter,
         self_update,
@@ -179,6 +180,8 @@ pub struct App {
     show_host_settings: bool,
     show_audio_settings: bool,
     preset_name_buf: String,
+    slot_summaries_cache: HashMap<String, SlotSummary>,
+    slot_summaries_refreshed: Option<Instant>,
     running_on_steamdeck: bool,
     copied_lobby: bool,
     my_lobby_kind: LobbyKind,
@@ -308,6 +311,8 @@ impl App {
             show_host_settings: false,
             show_audio_settings: false,
             preset_name_buf: String::new(),
+            slot_summaries_cache: HashMap::new(),
+            slot_summaries_refreshed: None,
             running_on_steamdeck,
             copied_lobby: true,
             my_lobby_kind,
@@ -1013,6 +1018,23 @@ impl App {
             .clone()
             .unwrap_or_else(|| self.save_slots.active_proxy_dir());
         self.run_save_state = SaveState::new(&path);
+        self.slot_summaries_refreshed = None;
+    }
+
+    fn refresh_slot_summaries_if_needed(&mut self) {
+        let stale = self
+            .slot_summaries_refreshed
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+        if !stale {
+            return;
+        }
+        let noita_save = self.paths.noita_save.as_deref();
+        self.slot_summaries_cache.clear();
+        for slot in self.save_slots.slots() {
+            let summary = self.save_slots.slot_summary_with_live(&slot.id, noita_save);
+            self.slot_summaries_cache.insert(slot.id.clone(), summary);
+        }
+        self.slot_summaries_refreshed = Some(Instant::now());
     }
 
     fn is_detached_noita_running(&mut self) -> bool {
@@ -1106,23 +1128,24 @@ impl App {
 
     fn show_save_slots_panel(&mut self, ui: &mut Ui) {
         heading_with_underline(ui, "Save Slots");
+        self.refresh_slot_summaries_if_needed();
 
         let active_id = self.save_slots.active_slot_id().to_string();
         let active_name = self.save_slots.active_slot().name.clone();
-        let noita_save = self.paths.noita_save.as_deref();
         let active_summary = self
-            .save_slots
-            .slot_summary_with_live(&active_id, noita_save);
-        let format_slot_label =
-            |name: &str, summary: &crate::bookkeeping::save_slots::SlotSummary| {
-                if let Some(seed) = summary.seed {
-                    format!("{name} (Seed: {seed})")
-                } else if summary.has_noita_save {
-                    format!("{name} (Saved run)")
-                } else {
-                    format!("{name} (Empty)")
-                }
-            };
+            .slot_summaries_cache
+            .get(&active_id)
+            .cloned()
+            .unwrap_or_default();
+        let format_slot_label = |name: &str, summary: &SlotSummary| {
+            if let Some(seed) = summary.seed {
+                format!("{name} (Seed: {seed})")
+            } else if summary.has_noita_save {
+                format!("{name} (Saved run)")
+            } else {
+                format!("{name} (Empty)")
+            }
+        };
 
         let mut newly_selected: Option<String> = None;
         egui::ComboBox::from_id_salt("save_slot_selector")
@@ -1130,7 +1153,11 @@ impl App {
             .width(ui.available_width().max(160.0))
             .show_ui(ui, |ui| {
                 for slot in self.save_slots.slots() {
-                    let summary = self.save_slots.slot_summary_with_live(&slot.id, noita_save);
+                    let summary = self
+                        .slot_summaries_cache
+                        .get(&slot.id)
+                        .cloned()
+                        .unwrap_or_default();
                     let label = format_slot_label(&slot.name, &summary);
                     if ui.selectable_label(slot.id == active_id, label).clicked()
                         && slot.id != active_id
@@ -2146,21 +2173,24 @@ const TRACKED_BOSSES: &[(&str, &str)] = &[
 ];
 
 fn show_run_progress_card(ui: &mut Ui, netman: &NetManStopOnDrop) {
-    let statuses = netman.player_run_status.lock().unwrap().clone();
-    if statuses.is_empty() {
-        return;
-    }
-    let max_orbs = statuses.values().map(|s| s.orbs).max().unwrap_or(0);
-    let mut defeated = std::collections::HashSet::new();
-    for st in statuses.values() {
-        for boss in &st.bosses {
-            defeated.insert(boss.as_str());
+    let (max_orbs, defeated_mask) = {
+        let statuses = netman.player_run_status.lock().unwrap();
+        if statuses.is_empty() {
+            return;
         }
-    }
-    let boss_count = TRACKED_BOSSES
-        .iter()
-        .filter(|(id, _)| defeated.contains(id))
-        .count();
+        let mut max_orbs = 0;
+        let mut mask: u16 = 0;
+        for st in statuses.values() {
+            max_orbs = max_orbs.max(st.orbs);
+            for boss in &st.bosses {
+                if let Some(idx) = TRACKED_BOSSES.iter().position(|(id, _)| *id == boss) {
+                    mask |= 1 << idx;
+                }
+            }
+        }
+        (max_orbs, mask)
+    };
+    let boss_count = defeated_mask.count_ones() as usize;
     ui.collapsing(
         format!(
             "Run Progress - Orbs: {max_orbs} | Bosses: {boss_count}/{}",
@@ -2168,8 +2198,8 @@ fn show_run_progress_card(ui: &mut Ui, netman: &NetManStopOnDrop) {
         ),
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (id, name) in TRACKED_BOSSES {
-                    let killed = defeated.contains(id);
+                for (idx, (_, name)) in TRACKED_BOSSES.iter().enumerate() {
+                    let killed = (defeated_mask & (1 << idx)) != 0;
                     let color = if killed {
                         Color32::LIGHT_GREEN
                     } else {

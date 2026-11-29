@@ -142,7 +142,7 @@ function module.on_world_update()
             gui_id = gui_id + 1
 
             local pdata = ctx.players[peer_id]
-            local pname = (pdata ~= nil and pdata.name ~= nil and pdata.name ~= "") and pdata.name or ""
+            local pname = (pdata and pdata.name) or ""
             local prefix = ""
             local r, g, b = 1, 1, 1
             if kind == "danger" then
@@ -158,7 +158,6 @@ function module.on_world_update()
             local ty = math.max(4, math.min(screen_h - th - 4, label_y))
             GuiColorSetForNextWidget(gui, r, g, b, alpha)
             GuiText(gui, tx, ty, label)
-            gui_id = gui_id + 1
 
             i = i + 1
         end

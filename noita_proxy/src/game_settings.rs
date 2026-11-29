@@ -84,7 +84,8 @@ impl WorldSyncPerfPreset {
     pub fn world_sync_interval(self) -> u32 {
         match self {
             Self::Smooth => 6,
-            Self::Balanced => 4,
+            // 0 = defer to the player's in-game `quant.ew.world_sync` mod setting.
+            Self::Balanced => 0,
             Self::Fast => 2,
         }
     }
@@ -157,12 +158,12 @@ pub fn show_presets_bar(
     custom_presets: &mut Vec<SettingsPreset>,
     preset_name_buf: &mut String,
 ) {
-    let builtins = builtin_settings_presets();
     ui.horizontal_wrapped(|ui| {
         ui.label("Presets:");
         egui::ComboBox::from_id_salt("game_settings_preset_combo")
             .selected_text("Load preset...")
             .show_ui(ui, |ui| {
+                let builtins = builtin_settings_presets();
                 ui.label("Built-in");
                 for preset in &builtins {
                     if ui.selectable_label(false, &preset.name).clicked() {
