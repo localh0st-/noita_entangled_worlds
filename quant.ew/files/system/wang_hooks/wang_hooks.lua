@@ -267,11 +267,15 @@ local function run_spawn_fn_if_uniq(file, fn, x, y, w, h, is_open_path)
         local flag = "wspwn_" .. fn .. "_" .. x .. "_" .. y
         if uniq_flags.request_flag(flag) then
             -- Wait briefly for the terrain beneath the spawn point to finish
-            -- streaming in so shop shelves (LoadPixelScene) and newly spawned
-            -- spells/wands do not land in an unloaded void.
-            local rx = fn == "spawn_all_shopitems" and (x + 256) or (x + 16)
+            -- streaming in so shop shelves (LoadPixelScene), spells/wands, and
+            -- tall physics props like Holy Mountain statues do not land in an
+            -- unloaded void.
+            local lx = fn == "spawn_statue" and (x - 32) or (x - 16)
+            local rx = fn == "spawn_all_shopitems" and (x + 256)
+                or (fn == "spawn_statue" and (x + 32) or (x + 16))
+            local by = fn == "spawn_statue" and (y + 96) or (y + 64)
             local tries = 0
-            while tries < 60 and not DoesWorldExistAt(x - 16, y - 32, rx, y + 64) do
+            while tries < 60 and not DoesWorldExistAt(lx, y - 32, rx, by) do
                 wait(1)
                 tries = tries + 1
             end

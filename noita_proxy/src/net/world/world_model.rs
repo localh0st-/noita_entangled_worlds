@@ -26,11 +26,6 @@ pub(crate) struct WorldModel {
     /// Tracks chunks which we written to.
     /// This includes any write, not just those that actually changed at least one pixel.
     updated_chunks: FxHashSet<ChunkCoord>,
-    /// Chunks that were written by `apply_chunk_data`, i.e. a whole-chunk
-    /// snapshot, and so must be handed to the game in full rather than as the
-    /// pixels that changed. Only meaningful for the inbound model, which is the
-    /// only one that gets serialized back to Noita.
-    full_write_chunks: FxHashSet<ChunkCoord>,
 }
 
 /// Contains full info abount a chunk, RLE encoded.
@@ -244,53 +239,21 @@ impl WorldModel {
         runner.into_noita_update(x, y, (CHUNK_SIZE - 1) as u8, (CHUNK_SIZE - 1) as u8)
     }
 
-    /// Serialize only the pixels marked changed since the last emission, with
-    /// every other pixel encoded as Unknown. Both decoders skip a pixel whose
-    /// material is -1 (the Lua one in `world_sync/world.lua` and the native one
-    /// in `ewext/src/noita/decode.rs`), so this writes the delta and leaves the
-    /// rest of the chunk as the game has it.
-    ///
-    /// Returns None when nothing changed, so a delta that turned out to be a
-    /// no-op costs the game nothing.
-    fn get_changed_noita_update(&self, chunk_coord: ChunkCoord) -> Option<NoitaWorldUpdate> {
-        let chunk = self.chunks.get(&chunk_coord)?;
-        let unknown = Pixel::default().to_raw();
-        let mut runner = PixelRunner::new();
-        let mut any_changed = false;
-        for offset in 0..CHUNK_AREA {
-            if chunk.changed(offset) {
-                any_changed = true;
-                runner.put_pixel(chunk.pixel(offset).to_raw())
-            } else {
-                runner.put_pixel(unknown)
-            }
-        }
-        any_changed.then(|| {
-            runner.into_noita_update(
-                chunk_coord.0 * (CHUNK_SIZE as i32),
-                chunk_coord.1 * (CHUNK_SIZE as i32),
-                (CHUNK_SIZE - 1) as u8,
-                (CHUNK_SIZE - 1) as u8,
-            )
-        })
-    }
-
     /// Everything written since the last `reset_change_tracking()`, as updates
     /// for the game.
     ///
-    /// Chunks that got a whole-chunk snapshot are written in full; chunks that
-    /// only got deltas are written as just those deltas. Re-asserting a whole
-    /// chunk for every delta is what used to revert a listener's local terrain
-    /// edits a couple of frames after they happened: the authority's next delta
-    /// for any pixel of that chunk dragged its entire cached view along with it.
+    /// Always emits the full authoritative chunk from `self.chunks` rather than
+    /// only the pixels that changed in a delta. Noita runs its own cellular
+    /// automaton on listeners every frame, so dynamic liquids and spreading fire
+    /// routinely move into slightly different coordinates than on the authority.
+    /// Writing only delta pixels leaves the listener's locally drifted liquid
+    /// cells in place while also spawning the authority's new liquid cells
+    /// (duplicating liquid), and lets locally burning terrain disappear without
+    /// reconciliation until a later full snapshot makes it respawn.
     pub fn get_all_noita_updates(&self) -> Vec<Vec<u8>> {
         let mut updates = Vec::new();
         for chunk_coord in &self.updated_chunks {
-            if self.full_write_chunks.contains(chunk_coord) {
-                updates.push(self.get_chunk_noita_update(*chunk_coord).save());
-            } else if let Some(update) = self.get_changed_noita_update(*chunk_coord) {
-                updates.push(update.save());
-            }
+            updates.push(self.get_chunk_noita_update(*chunk_coord).save());
         }
         updates
     }
@@ -307,14 +270,6 @@ impl WorldModel {
             if let Some(pixel) = run.data {
                 for _ in 0..len {
                     chunk.set_compact_pixel(offset, pixel);
-                    // Mark unconditionally: the changed bits are what
-                    // `get_changed_noita_update` writes to the game, and a
-                    // pixel the sender bothered to include should be asserted
-                    // even if our cached copy already agrees - the game's own
-                    // copy may not. This is safe because only the inbound model
-                    // sees deltas; the outbound model's bits, which decide what
-                    // gets sent to peers, are set by `apply_noita_update` only.
-                    chunk.mark_changed(offset);
                     offset += 1;
                 }
             } else {
@@ -354,21 +309,16 @@ impl WorldModel {
             }
         }
         self.updated_chunks.clear();
-        self.full_write_chunks.clear();
     }
 
     pub fn reset(&mut self) {
         self.chunks.clear();
         self.updated_chunks.clear();
-        self.full_write_chunks.clear();
         info!("World model reset");
     }
 
     pub(crate) fn apply_chunk_data(&mut self, chunk: ChunkCoord, chunk_data: &ChunkData) {
         self.updated_chunks.insert(chunk);
-        // A snapshot, not a diff: the receiver has no reason to trust its own
-        // copy of this chunk, so it has to be written to the game whole.
-        self.full_write_chunks.insert(chunk);
         let chunk = self.chunks.entry(chunk).or_default();
         chunk_data.apply_to_chunk(chunk);
     }
@@ -389,21 +339,28 @@ impl WorldModel {
 
     /// Re-queues an already-stored chunk to be sent whole to Noita on the next
     /// `get_all_noita_updates()`, e.g. when Noita deferred decoding because its
-    /// local 512x512 chunk was not loaded yet.
+    /// local 512x512 chunk was not loaded yet or a listener drifted silently.
     pub(crate) fn mark_full_write(&mut self, chunk: ChunkCoord) -> bool {
         if self.chunks.contains_key(&chunk) {
             self.updated_chunks.insert(chunk);
-            self.full_write_chunks.insert(chunk);
             true
         } else {
             false
         }
     }
 
+    /// Returns true if `self` and `other` both have `chunk` and disagree on at
+    /// least one known pixel.
+    pub(crate) fn chunk_differs_from(&self, other: &WorldModel, chunk: ChunkCoord) -> bool {
+        let (Some(mine), Some(theirs)) = (self.chunks.get(&chunk), other.chunks.get(&chunk)) else {
+            return false;
+        };
+        mine.differs_from(theirs)
+    }
+
     pub(crate) fn forget_chunk(&mut self, chunk: ChunkCoord) {
         self.chunks.remove(&chunk);
         self.updated_chunks.remove(&chunk);
-        self.full_write_chunks.remove(&chunk);
     }
 }
 
@@ -518,11 +475,11 @@ mod tests {
         materials(&updates[0])
     }
 
-    /// A delta must reach the game as just its own pixels. Everything else has
-    /// to be Unknown, which both decoders skip - otherwise the sender's cached
-    /// view of the whole chunk overwrites terrain the receiver changed locally.
+    /// A delta applied on top of an existing chunk must re-emit the whole
+    /// authoritative chunk to the game so locally drifted dynamic liquids and
+    /// burning cells are cleared instead of duplicating or drifting.
     #[test]
-    fn delta_emits_unknown_outside_the_delta() {
+    fn delta_reconciles_full_authoritative_chunk() {
         let mut model = WorldModel::default();
         let coord = ChunkCoord(0, 0);
         model.apply_chunk_data(coord, &ChunkData::new(5));
@@ -535,27 +492,44 @@ mod tests {
                     length: 3,
                     data: Some(compact(7)),
                 },
-                // Same material the chunk already holds: still part of the
-                // delta, so it still gets asserted at the game.
                 PixelRun {
-                    length: 1,
-                    data: Some(compact(5)),
-                },
-                PixelRun {
-                    length: (CHUNK_AREA - 4) as u32,
+                    length: (CHUNK_AREA - 3) as u32,
                     data: None,
                 },
             ]),
         });
 
         let got = only_update(&model);
-        assert_eq!(&got[..4], &[7, 7, 7, 5]);
+        assert_eq!(&got[..3], &[7, 7, 7]);
         assert!(
-            got[4..].iter().all(|m| *m == UNKNOWN),
-            "pixels outside the delta must be Unknown"
+            got[3..].iter().all(|m| *m == 5),
+            "unchanged pixels must still assert the authority's cached chunk"
         );
-        // The cached copy still holds the whole chunk - ray casting reads it.
-        assert_eq!(model.chunks[&coord].pixel(100).material, 5);
+    }
+
+    /// A delta landing before any snapshot still leaves unknown pixels as
+    /// Unknown so decoders skip them rather than overwriting with air.
+    #[test]
+    fn delta_without_snapshot_keeps_unpopulated_pixels_unknown() {
+        let mut model = WorldModel::default();
+        let coord = ChunkCoord(0, 0);
+        model.apply_chunk_delta(&ChunkDelta {
+            chunk_coord: coord,
+            runs: Arc::new(vec![
+                PixelRun {
+                    length: 2,
+                    data: Some(compact(7)),
+                },
+                PixelRun {
+                    length: (CHUNK_AREA - 2) as u32,
+                    data: None,
+                },
+            ]),
+        });
+
+        let got = only_update(&model);
+        assert_eq!(&got[..2], &[7, 7]);
+        assert!(got[2..].iter().all(|m| *m == UNKNOWN));
     }
 
     /// A snapshot has to install the whole chunk.
@@ -567,9 +541,7 @@ mod tests {
         assert!(only_update(&model).iter().all(|m| *m == 5));
     }
 
-    /// Snapshot wins over a delta landing in the same tick: the receiver has no
-    /// trustworthy copy of that chunk yet, so a partial write would leave the
-    /// rest of it at whatever the game happened to have.
+    /// Snapshot and delta landing in the same tick emit the merged full chunk.
     #[test]
     fn delta_after_chunk_data_still_emits_the_full_chunk() {
         let mut model = WorldModel::default();
@@ -598,7 +570,7 @@ mod tests {
     }
 
     /// Nothing may leak into the next tick: a chunk emitted once must not be
-    /// re-emitted, and a forgotten chunk must not come back as a full write.
+    /// re-emitted, and a forgotten chunk must not come back.
     #[test]
     fn emission_state_is_cleared() {
         let mut model = WorldModel::default();
@@ -610,7 +582,33 @@ mod tests {
         model.apply_chunk_data(coord, &ChunkData::new(5));
         model.forget_chunk(coord);
         assert!(model.get_all_noita_updates().is_empty());
-        assert!(model.full_write_chunks.is_empty());
+    }
+
+    #[test]
+    fn chunk_differs_from_detects_known_pixel_mismatch() {
+        let mut a = WorldModel::default();
+        let mut b = WorldModel::default();
+        let coord = ChunkCoord(0, 0);
+        assert!(!a.chunk_differs_from(&b, coord));
+
+        a.apply_chunk_data(coord, &ChunkData::new(5));
+        b.apply_chunk_data(coord, &ChunkData::new(5));
+        assert!(!a.chunk_differs_from(&b, coord));
+
+        b.apply_chunk_delta(&ChunkDelta {
+            chunk_coord: coord,
+            runs: Arc::new(vec![
+                PixelRun {
+                    length: 1,
+                    data: Some(compact(0)),
+                },
+                PixelRun {
+                    length: (CHUNK_AREA - 1) as u32,
+                    data: None,
+                },
+            ]),
+        });
+        assert!(a.chunk_differs_from(&b, coord));
     }
 
     /// Igniting or extinguishing a cell without changing its material must

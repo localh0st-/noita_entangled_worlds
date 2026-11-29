@@ -303,4 +303,12 @@ impl Chunk {
         let runs = runner.build();
         ChunkData { runs }
     }
+
+    /// Returns true if any pixel known in both chunks disagrees (material,
+    /// static flag, or burning flag). Unknown pixels in either chunk are skipped.
+    pub fn differs_from(&self, other: &Chunk) -> bool {
+        self.pixels.iter().zip(other.pixels.iter()).any(|(&a, &b)| {
+            a != b && a != CompactPixel::UNKNOWN_RAW && b != CompactPixel::UNKNOWN_RAW
+        })
+    }
 }

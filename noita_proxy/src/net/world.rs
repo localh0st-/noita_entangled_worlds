@@ -212,6 +212,13 @@ pub(crate) struct WorldManager {
     next_apply_epoch: u64,
     acked_apply_epoch: u64,
     pending_noita_apply: FxHashMap<ChunkCoord, (u64, u64)>,
+    /// Tracks Listening chunks whose local Noita pixels (`outbound_model`)
+    /// diverged from the authority's cached chunk (`inbound_model`) without an
+    /// inbound update from the authority. After `LISTENER_DRIFT_RECONCILE_TICKS`
+    /// update ticks without confirmation, `inbound_model` re-asserts the chunk
+    /// so phantom local fires or stray dynamic liquids do not persist and later
+    /// respawn on authority transfer.
+    listener_drift_ticks: FxHashMap<ChunkCoord, u8>,
     world_num: i32,
     pub materials: FxHashMap<u16, (u32, u32, CellType, u32)>,
     is_storage_recent: FxHashSet<ChunkCoord>,
@@ -233,6 +240,13 @@ impl WorldManager {
     /// `world_ack` before accepting Noita updates again, so a dropped ack or
     /// mod reload can never wedge a chunk permanently.
     const APPLY_ACK_FALLBACK_UPDATES: u64 = 60;
+    /// Grace window (in `update()` ticks, ~100ms-400ms) before reconciling a
+    /// quiet `Listening` chunk whose local simulation diverged from the
+    /// authority's cached state. Long enough for synced listener actions
+    /// (spells, explosions, flask pours) to round-trip through the authority,
+    /// short enough that un-synced burning wood or stray liquids never drift
+    /// for seconds and then mysteriously respawn.
+    const LISTENER_DRIFT_RECONCILE_TICKS: u8 = 6;
 
     #[allow(clippy::type_complexity)]
     pub(crate) fn new(
@@ -304,6 +318,7 @@ impl WorldManager {
                     next_apply_epoch: 1,
                     acked_apply_epoch: 0,
                     pending_noita_apply: Default::default(),
+                    listener_drift_ticks: Default::default(),
                     world_num: 0,
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
@@ -340,6 +355,7 @@ impl WorldManager {
                     next_apply_epoch: 1,
                     acked_apply_epoch: 0,
                     pending_noita_apply: Default::default(),
+                    listener_drift_ticks: Default::default(),
                     world_num: 0,
                     materials: Default::default(),
                     is_storage_recent: Default::default(),
@@ -390,6 +406,7 @@ impl WorldManager {
 
     pub(crate) fn on_noita_reconnected(&mut self) {
         self.pending_noita_apply.clear();
+        self.listener_drift_ticks.clear();
     }
 
     /// Re-emits a chunk's full inbound snapshot to Noita after Noita reports
@@ -530,6 +547,7 @@ impl WorldManager {
                 authority,
                 priority: pri,
             } if *pri > priority => {
+                self.listener_drift_ticks.remove(&chunk);
                 let cs = ChunkState::WantToGetAuth {
                     authority: *authority,
                     auth_priority: *pri,
@@ -544,6 +562,16 @@ impl WorldManager {
                     },
                 ));
                 self.chunk_state.insert(chunk, cs);
+            }
+            ChunkState::Listening { .. } => {
+                if self
+                    .inbound_model
+                    .chunk_differs_from(&self.outbound_model, chunk)
+                {
+                    self.listener_drift_ticks.entry(chunk).or_insert(0);
+                } else {
+                    self.listener_drift_ticks.remove(&chunk);
+                }
             }
             ChunkState::WantToGetAuth {
                 authority,
@@ -756,9 +784,36 @@ impl WorldManager {
                 self.inbound_model.forget_chunk(*chunk);
                 self.outbound_model.forget_chunk(*chunk);
                 self.pending_noita_apply.remove(chunk);
+                self.listener_drift_ticks.remove(chunk);
             }
             retain
         });
+
+        let mut to_reconcile = Vec::new();
+        self.listener_drift_ticks.retain(|&chunk, ticks| {
+            if !matches!(
+                self.chunk_state.get(&chunk),
+                Some(ChunkState::Listening { .. })
+            ) {
+                return false;
+            }
+            if !self
+                .inbound_model
+                .chunk_differs_from(&self.outbound_model, chunk)
+            {
+                return false;
+            }
+            *ticks = ticks.saturating_add(1);
+            if *ticks >= Self::LISTENER_DRIFT_RECONCILE_TICKS {
+                to_reconcile.push(chunk);
+                false
+            } else {
+                true
+            }
+        });
+        for chunk in to_reconcile {
+            self.inbound_model.mark_full_write(chunk);
+        }
     }
 
     pub(crate) fn get_noita_updates(&mut self) -> (Vec<Vec<u8>>, Option<u64>) {
@@ -794,6 +849,7 @@ impl WorldManager {
         self.chunk_state.clear();
         self.last_request_priority.clear();
         self.pending_noita_apply.clear();
+        self.listener_drift_ticks.clear();
         self.is_storage_recent.clear();
         self.explosion_pointer.clear();
         self.explosion_data.clear();
@@ -1197,6 +1253,7 @@ impl WorldManager {
                 );
                 if let Some(chunk_data) = chunk_data {
                     self.inbound_model.apply_chunk_data(chunk, &chunk_data);
+                    self.listener_drift_ticks.remove(&chunk);
                 } else {
                     warn!(
                         "Initial listen response has None chunk_data. It's generally supposed to have some."
@@ -1263,6 +1320,7 @@ impl WorldManager {
                     _ => return,
                 }
                 self.inbound_model.apply_chunk_delta(&delta);
+                self.listener_drift_ticks.remove(&delta.chunk_coord);
                 self.is_storage_recent.remove(&delta.chunk_coord);
             }
             WorldNetMessage::ChunkPacket { chunkpacket } => {
@@ -1287,6 +1345,7 @@ impl WorldManager {
                         _ => continue,
                     }
                     self.inbound_model.apply_chunk_delta(&delta);
+                    self.listener_drift_ticks.remove(&delta.chunk_coord);
                     self.is_storage_recent.remove(&delta.chunk_coord);
                 }
             }
@@ -4030,5 +4089,63 @@ mod state_machine_tests {
         assert!(!peer.should_kill_chunk(ChunkCoord(4, 0)));
         // Chunk (5, 0) is beyond both player ±3 and camera ±2.
         assert!(peer.should_kill_chunk(ChunkCoord(5, 0)));
+    }
+
+    #[test]
+    fn silent_listener_drift_reconciles_after_grace_window() {
+        use super::world_model::encoding::{Header, PixelRun, RawPixel};
+        let mut peer = make_world(false, 2);
+        let chunk = ChunkCoord(0, 0);
+        peer.add_end(0, &[0, 0, 0, 0, 0, 0]);
+        peer.chunk_state
+            .insert(chunk, ChunkState::WaitingForAuthority);
+        // Authority sends a chunk of unburned wood (material 10).
+        peer.handle_msg(
+            OmniPeerId(1),
+            WorldNetMessage::ListenInitialResponse {
+                chunk,
+                chunk_data: Some(ChunkData::new(10)),
+                priority: 0,
+            },
+        );
+        let (initial, _) = peer.get_noita_updates();
+        assert_eq!(initial.len(), 1);
+
+        // Listener locally burns a pixel to air (material 0) while authority is quiet.
+        let local_burn = NoitaWorldUpdate {
+            header: Header {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+                run_count: 1,
+            },
+            runs: vec![PixelRun {
+                length: 1,
+                data: RawPixel {
+                    material: 0,
+                    flags: 0,
+                },
+            }],
+        };
+        peer.add_update(local_burn);
+        peer.add_end(0, &[0, 0, 0, 0, 0, 0]);
+
+        // Inside the grace window, no premature rollback occurs.
+        for _ in 0..(WorldManager::LISTENER_DRIFT_RECONCILE_TICKS - 1) {
+            peer.update();
+            assert!(
+                peer.get_noita_updates().0.is_empty(),
+                "should wait out the grace window before reconciling"
+            );
+        }
+
+        // Once the grace window elapses with no authority delta, inbound_model
+        // re-asserts the authoritative chunk so phantom local burns don't linger.
+        peer.update();
+        let (reconciled, _) = peer.get_noita_updates();
+        assert_eq!(reconciled.len(), 1);
+        let decoded = NoitaWorldUpdate::load(&reconciled[0]);
+        assert_eq!(decoded.runs[0].data.material, 10);
     }
 }

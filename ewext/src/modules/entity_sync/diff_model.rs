@@ -61,7 +61,7 @@ pub(crate) struct LocalDiffModel {
     dont_upload: FxHashSet<Lid>,
     enable_later: Vec<EntityID>,
     dont_save: FxHashSet<Lid>,
-    phys_later: Vec<(EntityID, Vec<Option<PhysBodyInfo>>)>,
+    phys_later: Vec<(EntityID, Vec<Option<PhysBodyInfo>>, u8)>,
     wait_to_transfer: u8,
     pub update_buffer: Vec<EntityUpdate>,
     pub init_buffer: Vec<EntityInit>,
@@ -519,6 +519,9 @@ impl LocalDiffModelTracker {
 
         if info.kind == EntityKind::Item && !item_and_was_picked {
             hold_over_ungenerated_world(&mut handle, x, y)?;
+        }
+        if !item_and_was_picked && has_physics_body(&handle) {
+            hold_physics_over_ungenerated_world(&mut handle, x, y)?;
         }
 
         if let Some(damage) =
@@ -989,6 +992,9 @@ impl LocalDiffModel {
             }
             handle.remove_component(var)?;
         }
+        if let Some(var) = handle.get_var(const { VarName::from_str("ew_no_ground_phys") }) {
+            release_held_physics(&mut handle, var)?;
+        }
 
         let entity_kind = classify_entity(entity)?;
         let spawn_info = match entity_kind {
@@ -1011,9 +1017,13 @@ impl LocalDiffModel {
         var.set_value_bool(true)?;
 
         // Must come after spawn_info was serialized above, or every peer that
-        // later spawns this item from that data inherits the disabled physics.
-        if entity_kind == EntityKind::Item && !item_in_inventory(entity)? {
+        // later spawns this item/prop from that data inherits the held state.
+        let in_inventory = item_in_inventory(entity)?;
+        if entity_kind == EntityKind::Item && !in_inventory {
             hold_over_ungenerated_world(&mut handle, x, y)?;
+        }
+        if !in_inventory && has_physics_body(&handle) {
+            hold_physics_over_ungenerated_world(&mut handle, x, y)?;
         }
 
         if handle
@@ -1117,40 +1127,52 @@ impl LocalDiffModel {
     pub(crate) fn phys_later(&mut self, entity_manager: &mut EntityManager) -> eyre::Result<()> {
         // The queue is taken rather than drained in place, because a drain that is
         // abandoned part way through discards every entity it hasn't reached yet.
-        // The entity that failed is not put back: there is no retry budget here, and
-        // nothing to tell a refusal that would clear itself apart from one that
-        // never will, so it is reported instead. Note that an entity whose physics
-        // has not come up yet is already dropped the same way, despite the name of
-        // the queue.
+        // Entities whose Box2D bodies have not finished initializing yet are
+        // requeued up to a small retry budget rather than dropped on frame 1.
         let queued = std::mem::take(&mut self.phys_later);
+        let mut retry = Vec::new();
         let mut errors = crate::ErrorBatch::default();
-        let mut apply = |entity: EntityID, phys: Vec<Option<PhysBodyInfo>>| -> eyre::Result<()> {
+        let mut apply = |entity: EntityID,
+                         phys: Vec<Option<PhysBodyInfo>>,
+                         retries_left: u8|
+         -> eyre::Result<()> {
+            if !entity.is_alive() {
+                return Ok(());
+            }
             let mut handle = entity_manager.handle(entity)?;
-            if entity.is_alive() && handle.check_all_phys_init()? {
-                let phys_bodies = entity.get_physics_body_ids().unwrap_or_default();
-                for (p, physics_body_id) in phys.iter().zip(phys_bodies.iter()) {
-                    let Some(p) = p else {
-                        continue;
-                    };
-                    let (x, y) =
-                        noita_api::raw::game_pos_to_physics_pos(p.x.into(), Some(p.y.into()))?;
-                    physics_body_id.set_transform(
-                        x,
-                        y,
-                        p.angle.into(),
-                        p.vx.into(),
-                        p.vy.into(),
-                        p.av.into(),
-                    )?;
+            if !handle.check_all_phys_init()? {
+                if retries_left > 0 {
+                    retry.push((entity, phys, retries_left - 1));
                 }
+                return Ok(());
+            }
+            let is_held = handle
+                .get_var(const { VarName::from_str("ew_no_ground_phys") })
+                .is_some();
+            let phys_bodies = entity.get_physics_body_ids().unwrap_or_default();
+            for (p, physics_body_id) in phys.iter().zip(phys_bodies.iter()) {
+                let Some(p) = p else {
+                    continue;
+                };
+                let (x, y) = noita_api::raw::game_pos_to_physics_pos(p.x.into(), Some(p.y.into()))?;
+                let (vx, vy, av) = if is_held {
+                    (0.0, 0.0, 0.0)
+                } else {
+                    (p.vx.into(), p.vy.into(), p.av.into())
+                };
+                physics_body_id.set_transform(x, y, p.angle.into(), vx, vy, av)?;
+            }
+            if is_held {
+                entity.set_static(true)?;
             }
             Ok(())
         };
-        for (entity, phys) in queued {
-            if let Err(err) = apply(entity, phys) {
+        for (entity, phys, retries_left) in queued {
+            if let Err(err) = apply(entity, phys, retries_left) {
                 errors.push(err);
             }
         }
+        self.phys_later.extend(retry);
         errors.finish()
     }
 
@@ -1230,7 +1252,7 @@ impl LocalDiffModel {
                 v.set_value_bool(*b)?;
             }
             if !entity_data.phys.is_empty() {
-                self.phys_later.push((entity, entity_data.phys));
+                self.phys_later.push((entity, entity_data.phys, 10));
             }
 
             mom(&mut handle, entity_data.counter, None)?;
@@ -2853,6 +2875,117 @@ pub(crate) fn hold_over_ungenerated_world(
             handle.remove_component(var)?;
         }
         _ => {}
+    }
+    Ok(())
+}
+
+/// Fast cached check for whether an entity carries any Box2D physics body
+/// component, avoiding per-frame Lua calls on non-physics entities.
+pub(crate) fn has_physics_body(handle: &EntityHandle) -> bool {
+    handle
+        .try_get_first_component_including_disabled::<PhysicsBodyComponent>(ComponentTag::None)
+        .is_some()
+        || handle
+            .try_get_first_component_including_disabled::<PhysicsBody2Component>(ComponentTag::None)
+            .is_some()
+}
+
+fn release_held_physics(
+    handle: &mut EntityHandle,
+    var: VariableStorageComponent,
+) -> eyre::Result<()> {
+    let entity = handle.entity();
+    for pb in entity.iter_all_components_of_type_including_disabled::<PhysicsBodyComponent>(None)? {
+        pb.set_is_static(false)?;
+    }
+    for pb2 in
+        entity.iter_all_components_of_type_including_disabled::<PhysicsBody2Component>(None)?
+    {
+        pb2.set_is_static(false)?;
+    }
+    entity.set_static(false)?;
+    handle.remove_component(var)?;
+    Ok(())
+}
+
+/// Keeps dynamic Box2D physics props (e.g. Holy Mountain statues, crates,
+/// barrels, furniture) static while the terrain underneath them is not yet
+/// loaded or while they sit outside the active camera/Box2D window.
+///
+/// DES grants authority up to 512px from a player, which can spawn a Holy
+/// Mountain statue when a peer is still in the biome below or approaching from
+/// afar before the Holy Mountain floor chunk and its Box2D collision mesh exist.
+/// Without holding the body static, gravity drops the statue straight through
+/// the floor into the biome below, and because this peer holds authority, DES
+/// persists that fallen position for the whole lobby.
+///
+/// Entities that already have any static or kinematic body (e.g. wall traps,
+/// statue hands, anchored stands) and `boss_centipede` are left untouched so
+/// releasing never unpins intentionally static fixtures.
+pub(crate) fn hold_physics_over_ungenerated_world(
+    handle: &mut EntityHandle,
+    x: f64,
+    y: f64,
+) -> eyre::Result<()> {
+    if handle.has_tag(const { CachedTag::from_tag("boss_centipede") }) {
+        return Ok(());
+    }
+    let entity = handle.entity();
+    let held = handle.get_var(const { VarName::from_str("ew_no_ground_phys") });
+    // Check 96px below the entity as well: Holy Mountain statues are tall and
+    // can sit right above a 512px chunk seam.
+    let has_world = does_world_exist_at(
+        (x - 32.0) as i32,
+        (y - 32.0) as i32,
+        (x + 32.0) as i32,
+        (y + 96.0) as i32,
+    )?;
+    // 320px exceeds the full 427x240 viewport diagonal (~245px) so props are
+    // always dynamic while onscreen, while staying safely inside Noita's active
+    // Box2D collision radius and world_sync window.
+    let (cx, cy) = handle.camera_pos();
+    let dist_sq = ((cx - x) as f32).powi(2) + ((cy - y) as f32).powi(2);
+    let can_simulate = has_world && dist_sq <= 320.0 * 320.0;
+
+    match (can_simulate, held) {
+        (false, None) => {
+            let pbs: Vec<_> = entity
+                .iter_all_components_of_type::<PhysicsBodyComponent>(None)?
+                .collect();
+            let pb2s: Vec<_> = entity
+                .iter_all_components_of_type::<PhysicsBody2Component>(None)?
+                .collect();
+            if pbs.is_empty() && pb2s.is_empty() {
+                return Ok(());
+            }
+            for pb in &pbs {
+                if pb.is_static()? || pb.is_kinematic()? {
+                    return Ok(());
+                }
+            }
+            for pb2 in &pb2s {
+                if pb2.is_static()? {
+                    return Ok(());
+                }
+            }
+            for pb in pbs {
+                pb.set_is_static(true)?;
+            }
+            for pb2 in pb2s {
+                pb2.set_is_static(true)?;
+            }
+            entity.set_static(true)?;
+            handle.get_var_or_default(const { VarName::from_str("ew_no_ground_phys") })?;
+        }
+        (false, Some(_)) => {
+            // Re-assert static in case a PhysicsBody2Component finished
+            // initializing after the initial frame-0 hold.
+            entity.set_static(true)?;
+        }
+        (true, Some(var)) => {
+            release_held_physics(handle, var)?;
+        }
+        (true, None) => {}
     }
     Ok(())
 }

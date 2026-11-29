@@ -1103,6 +1103,7 @@ pub enum VarName {
     Active,
     EwHasStarted,
     EwNoGround,
+    EwNoGroundPhys,
     Unknown,
 }
 impl VarName {
@@ -1118,6 +1119,7 @@ impl VarName {
             b"active" => Self::Active,
             b"ew_has_started" => Self::EwHasStarted,
             b"ew_no_ground" => Self::EwNoGround,
+            b"ew_no_ground_phys" => Self::EwNoGroundPhys,
             _ => unreachable!(),
         }
     }
@@ -1133,6 +1135,7 @@ impl VarName {
             b"active" => Self::Active,
             b"ew_has_started" => Self::EwHasStarted,
             b"ew_no_ground" => Self::EwNoGround,
+            b"ew_no_ground_phys" => Self::EwNoGroundPhys,
             _ if s.is_empty() => Self::None,
             _ => Self::Unknown,
         }
@@ -1150,6 +1153,7 @@ impl VarName {
             Self::Active => "active",
             Self::EwHasStarted => "ew_has_started",
             Self::EwNoGround => "ew_no_ground",
+            Self::EwNoGroundPhys => "ew_no_ground_phys",
             Self::Unknown => unreachable!(),
         }
     }

@@ -599,15 +599,20 @@ impl Module for EntitySync {
                     cost.set_stealable(false)?;
                     handle.get_var_or_default(const { VarName::from_str("ew_was_stealable") })?;
                 }
-                if handle
-                    .try_get_first_component_including_disabled::<noita_api::ItemComponent>(
-                        ComponentTag::None,
-                    )
-                    .is_some()
-                    && entity.root()? == Some(entity)
+                let is_root = entity.root()? == Some(entity);
+                if is_root
+                    && handle
+                        .try_get_first_component_including_disabled::<noita_api::ItemComponent>(
+                            ComponentTag::None,
+                        )
+                        .is_some()
                 {
                     let (ix, iy) = entity.position()?;
                     diff_model::hold_over_ungenerated_world(&mut handle, ix, iy)?;
+                }
+                if is_root && diff_model::has_physics_body(&handle) {
+                    let (ix, iy) = entity.position()?;
+                    diff_model::hold_physics_over_ungenerated_world(&mut handle, ix, iy)?;
                 }
                 self.to_track.push(entity);
             }
