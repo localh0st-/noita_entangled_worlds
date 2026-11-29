@@ -1,12 +1,11 @@
-## Noita Entangled Worlds v1.6.15
+## Noita Entangled Worlds v1.6.16
 
-Add proxy Save Slots with crash-safe Single-Player `save00` protection:
+Activity-driven onscreen world sync cadence for smoother falling liquids, fire, and explosions across Ring 1–2:
 
-- Add **Save Slots** panel on the proxy Connect screen: create, rename, switch, reset, and delete unlimited named multiplayer slots (e.g. for different friend groups), storing both per-slot host `save_state` (`run_info_v2.bit`, `world_chunks.bit`, `des_entity_storage.bit`, `flags.bit`) and per-slot Noita `save00` run snapshots (so both hosts and clients keep separate runs per slot).
-- Automatically migrate any existing legacy `save_state/` into the `"Default"` slot on first launch.
-- Add crash-safe **Protect single-player save (`save00`)** (enabled by default): backs up your single-player `save00` run files before launching Noita, mounts the selected slot, preserves `save00/persistent/` (unlocks/progress stay shared), `mod_config.xml`, and `steam_autocloud.vdf`, and automatically restores your single-player save when Noita exits (with crash-safe recovery + manual Restore button if Noita or the proxy closes unexpectedly).
-- Remove obsolete `scripts/switch_ew_mod.ps1` / `.bat` scripts.
-- Includes all `v1.6.9`–`v1.6.14` fixes: quiet-chunk request/handoff fixes, 3s stall recovery, host-preferred onscreen world authority toggle, 30/15/7.5 Hz onscreen world sync cadence, 2s wall-clock listener drift reconciliation, full-chunk liquid/fire reconciliation, and Holy Mountain statue physics holds.
+- Add activity-driven hot-chunk fast lane in `quant.ew/files/system/world_sync/world_sync.lua`: tracks per-chunk encoded pixel changes (`last_encoded_blob`) with a 0.5 s cooldown (`HOT_COOLDOWN_FRAMES = 30`) and lifts actively changing Ring 1 and Ring 2 onscreen chunks up to **30 Hz** (`fast_int`, capped at 4 hot chunks/tick with fair round-robin scheduling via `hot_cursor`).
+- Preserve exact per-ring authority priorities (`priority + 1` for Ring 1, `priority + 2` for Ring 2) and keep baseline Rings 0–3 sweeps intact so `v1.6.14`'s quiet-chunk requests and immediate `LoseAuthority` handoffs continue working without double-encoding chunks on the same frame.
+- Add listener inbound suppression (`INBOUND_SUPPRESS_FRAMES = 60`) in `handle_world_data` so clients don't waste CPU promoting chunks actively driven by another peer's authority, and prune all activity tables cleanly on movement and `world_num` changes.
+- Includes all `v1.6.9`–`v1.6.15` features & fixes: proxy Save Slots with crash-safe single-player `save00` protection, quiet-chunk request/handoff fixes, 3s stall recovery, host-preferred onscreen world authority toggle, 30/15/7.5 Hz onscreen cadence, 2s wall-clock listener drift reconciliation, full-chunk liquid/fire reconciliation, and Holy Mountain statue physics holds.
 
 ## Installation
 

@@ -37,11 +37,17 @@ local KEY_WORLD_END = 1
 
 local CHUNK_SIZE = 128
 
+local HOT_COOLDOWN_FRAMES = 30
+local INBOUND_SUPPRESS_FRAMES = 60
+local MAX_HOT_CHUNKS_PER_TICK = 4
+
 local iter_fast = 0
 
 local iter_slow = 0
 
 local iter_slow_2 = 0
+
+local hot_cursor = 0
 
 --[[local function do_benchmark()
     local world_ffi = require("noitapatcher.nsew.world_ffi")
@@ -100,7 +106,28 @@ end
 local announced_chunks = {}
 local pending_resync = {}
 local awaiting_resync = {}
+local last_encoded_blob = {}
+local hot_chunks = {}
+local last_inbound_frame = {}
 local last_world_num = nil
+
+local function compare_hot_candidates(a, b)
+    if a.ring ~= b.ring then
+        return a.ring < b.ring
+    end
+    if a.cx ~= b.cx then
+        return a.cx < b.cx
+    end
+    return a.cy < b.cy
+end
+
+local function mark_chunk_inbound_applied(key)
+    if key ~= nil then
+        last_inbound_frame[key] = GameGetFrameNum()
+        hot_chunks[key] = nil
+        last_encoded_blob[key] = nil
+    end
+end
 
 local function chunk_key(cx, cy)
     return cx .. ":" .. cy
@@ -116,14 +143,15 @@ local function should_keep_chunk(chx, chy, x, y, cx, cy, is_notplayer)
     return near_player or near_cam
 end
 
-local function send_chunks(cx, cy)
+local function send_chunks(cx, cy, sent_this_frame)
     local key = chunk_key(cx, cy)
     if pending_resync[key] ~= nil then
         return false
     end
+    local frame = GameGetFrameNum()
     local wait_frame = awaiting_resync[key]
     if wait_frame ~= nil then
-        if GameGetFrameNum() - wait_frame < 60 then
+        if frame - wait_frame < 60 then
             return false
         end
         awaiting_resync[key] = nil
@@ -140,8 +168,23 @@ local function send_chunks(cx, cy)
             --     GameCreateSpriteForXFrames("mods/quant.ew/files/resource/debug/box_128x128.png", crect.left+64, crect.top + 64, true, 0, 0, 11, true)
             --end
             local str = ffi.string(area, world.encoded_size(area))
+            local prev_blob = last_encoded_blob[key]
+            last_encoded_blob[key] = str
+            if prev_blob ~= nil and prev_blob ~= str then
+                if frame - (last_inbound_frame[key] or -999999) >= INBOUND_SUPPRESS_FRAMES then
+                    local entry = hot_chunks[key]
+                    if entry ~= nil then
+                        entry.until_frame = frame + HOT_COOLDOWN_FRAMES
+                    else
+                        hot_chunks[key] = { cx = cx, cy = cy, until_frame = frame + HOT_COOLDOWN_FRAMES }
+                    end
+                end
+            end
             net.proxy_bin_send(KEY_WORLD_FRAME, str)
             announced_chunks[key] = { cx, cy }
+            if sent_this_frame ~= nil then
+                sent_this_frame[key] = true
+            end
             return true
         end
     end
@@ -164,10 +207,13 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
     end
     local host_priority = ctx.proxy_opt.host_world_priority ~= false
     local own_ring0_pri = (host_priority and not ctx.is_host) and 4 or 0
+    local can_push_extra = priority < 16 and not GameHasFlagRun("ending_game_completed")
+    local run_hot_lane = can_push_extra and frame % fast_int == 0
+    local sent_this_frame = run_hot_lane and {} or nil
 
     -- Ring 0 (center chunk): every `fast_int` frames (2 frames / 30 Hz at default int=4).
     if frame % fast_int == 0 then
-        send_chunks(ocx, ocy)
+        send_chunks(ocx, ocy, sent_this_frame)
         local pri = priority
         if give_0 and priority >= 16 then
             pri = own_ring0_pri
@@ -178,15 +224,15 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
     -- (full ring every 4 frames / 15 Hz at default int=4, 4x faster than before).
     if frame % fast_int == 0 then
         if iter_fast == 0 then
-            send_chunks(ocx + 1, ocy)
-            send_chunks(ocx + 1, ocy + 1)
-            send_chunks(ocx, ocy + 1)
-            send_chunks(ocx - 1, ocy + 1)
+            send_chunks(ocx + 1, ocy, sent_this_frame)
+            send_chunks(ocx + 1, ocy + 1, sent_this_frame)
+            send_chunks(ocx, ocy + 1, sent_this_frame)
+            send_chunks(ocx - 1, ocy + 1, sent_this_frame)
         else
-            send_chunks(ocx - 1, ocy)
-            send_chunks(ocx - 1, ocy - 1)
-            send_chunks(ocx, ocy - 1)
-            send_chunks(ocx + 1, ocy - 1)
+            send_chunks(ocx - 1, ocy, sent_this_frame)
+            send_chunks(ocx - 1, ocy - 1, sent_this_frame)
+            send_chunks(ocx, ocy - 1, sent_this_frame)
+            send_chunks(ocx + 1, ocy - 1, sent_this_frame)
         end
         net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 1, 16)) .. next_pos_data())
         iter_fast = (iter_fast + 1) % 2
@@ -196,25 +242,25 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
     -- 4x faster than before).
     if frame % fast_int == odd_phase then
         if iter_slow == 0 then
-            send_chunks(ocx + 2, ocy - 1)
-            send_chunks(ocx + 2, ocy)
-            send_chunks(ocx + 2, ocy + 1)
-            send_chunks(ocx + 2, ocy + 2)
+            send_chunks(ocx + 2, ocy - 1, sent_this_frame)
+            send_chunks(ocx + 2, ocy, sent_this_frame)
+            send_chunks(ocx + 2, ocy + 1, sent_this_frame)
+            send_chunks(ocx + 2, ocy + 2, sent_this_frame)
         elseif iter_slow == 1 then
-            send_chunks(ocx + 1, ocy + 2)
-            send_chunks(ocx, ocy + 2)
-            send_chunks(ocx - 1, ocy + 2)
-            send_chunks(ocx - 2, ocy + 2)
+            send_chunks(ocx + 1, ocy + 2, sent_this_frame)
+            send_chunks(ocx, ocy + 2, sent_this_frame)
+            send_chunks(ocx - 1, ocy + 2, sent_this_frame)
+            send_chunks(ocx - 2, ocy + 2, sent_this_frame)
         elseif iter_slow == 2 then
-            send_chunks(ocx - 2, ocy + 1)
-            send_chunks(ocx - 2, ocy)
-            send_chunks(ocx - 2, ocy - 1)
-            send_chunks(ocx - 2, ocy - 2)
+            send_chunks(ocx - 2, ocy + 1, sent_this_frame)
+            send_chunks(ocx - 2, ocy, sent_this_frame)
+            send_chunks(ocx - 2, ocy - 1, sent_this_frame)
+            send_chunks(ocx - 2, ocy - 2, sent_this_frame)
         else
-            send_chunks(ocx - 1, ocy - 2)
-            send_chunks(ocx, ocy - 2)
-            send_chunks(ocx + 1, ocy - 2)
-            send_chunks(ocx + 2, ocy - 2)
+            send_chunks(ocx - 1, ocy - 2, sent_this_frame)
+            send_chunks(ocx, ocy - 2, sent_this_frame)
+            send_chunks(ocx + 1, ocy - 2, sent_this_frame)
+            send_chunks(ocx + 2, ocy - 2, sent_this_frame)
         end
         net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 2, 16)) .. next_pos_data())
         iter_slow = (iter_slow + 1) % 4
@@ -223,41 +269,111 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
     -- every 24 frames / 2.5 Hz at default int=4). Always yields to any peer
     -- that has the chunk onscreen.
     local ring3_phase = math.min(3, int - 1)
-    if (priority < 16 and not GameHasFlagRun("ending_game_completed")) and frame % int == ring3_phase then
+    if can_push_extra and frame % int == ring3_phase then
         if iter_slow_2 == 0 then
-            send_chunks(ocx + 3, ocy)
-            send_chunks(ocx + 3, ocy + 1)
-            send_chunks(ocx + 3, ocy + 2)
-            send_chunks(ocx + 3, ocy + 3)
+            send_chunks(ocx + 3, ocy, sent_this_frame)
+            send_chunks(ocx + 3, ocy + 1, sent_this_frame)
+            send_chunks(ocx + 3, ocy + 2, sent_this_frame)
+            send_chunks(ocx + 3, ocy + 3, sent_this_frame)
         elseif iter_slow_2 == 1 then
-            send_chunks(ocx + 2, ocy + 3)
-            send_chunks(ocx + 1, ocy + 3)
-            send_chunks(ocx, ocy + 3)
-            send_chunks(ocx - 1, ocy + 3)
+            send_chunks(ocx + 2, ocy + 3, sent_this_frame)
+            send_chunks(ocx + 1, ocy + 3, sent_this_frame)
+            send_chunks(ocx, ocy + 3, sent_this_frame)
+            send_chunks(ocx - 1, ocy + 3, sent_this_frame)
         elseif iter_slow_2 == 2 then
-            send_chunks(ocx - 2, ocy + 3)
-            send_chunks(ocx - 3, ocy + 3)
-            send_chunks(ocx - 3, ocy + 2)
-            send_chunks(ocx - 3, ocy + 1)
+            send_chunks(ocx - 2, ocy + 3, sent_this_frame)
+            send_chunks(ocx - 3, ocy + 3, sent_this_frame)
+            send_chunks(ocx - 3, ocy + 2, sent_this_frame)
+            send_chunks(ocx - 3, ocy + 1, sent_this_frame)
         elseif iter_slow_2 == 3 then
-            send_chunks(ocx - 3, ocy)
-            send_chunks(ocx - 3, ocy - 1)
-            send_chunks(ocx - 3, ocy - 2)
-            send_chunks(ocx - 3, ocy - 3)
+            send_chunks(ocx - 3, ocy, sent_this_frame)
+            send_chunks(ocx - 3, ocy - 1, sent_this_frame)
+            send_chunks(ocx - 3, ocy - 2, sent_this_frame)
+            send_chunks(ocx - 3, ocy - 3, sent_this_frame)
         elseif iter_slow_2 == 4 then
-            send_chunks(ocx - 2, ocy - 3)
-            send_chunks(ocx - 1, ocy - 3)
-            send_chunks(ocx, ocy - 3)
-            send_chunks(ocx + 1, ocy - 3)
+            send_chunks(ocx - 2, ocy - 3, sent_this_frame)
+            send_chunks(ocx - 1, ocy - 3, sent_this_frame)
+            send_chunks(ocx, ocy - 3, sent_this_frame)
+            send_chunks(ocx + 1, ocy - 3, sent_this_frame)
         else
-            send_chunks(ocx + 2, ocy - 3)
-            send_chunks(ocx + 3, ocy - 3)
-            send_chunks(ocx + 3, ocy - 2)
-            send_chunks(ocx + 3, ocy - 1)
+            send_chunks(ocx + 2, ocy - 3, sent_this_frame)
+            send_chunks(ocx + 3, ocy - 3, sent_this_frame)
+            send_chunks(ocx + 3, ocy - 2, sent_this_frame)
+            send_chunks(ocx + 3, ocy - 1, sent_this_frame)
         end
         local ring3_pri = host_priority and (ctx.is_host and 8 or 9) or 3
         net.proxy_bin_send(KEY_WORLD_END, string.char(ring3_pri) .. next_pos_data())
         iter_slow_2 = (iter_slow_2 + 1) % 6
+    end
+    -- Activity-driven hot fast-lane: re-sync recently modified Ring 1 and Ring 2
+    -- chunks at Ring 0 cadence (`fast_int`), capped and round-robined so heavy
+    -- floods/fires stay smooth without blowing up CPU or starving other chunks.
+    if run_hot_lane then
+        local candidates = {}
+        for key, info in pairs(hot_chunks) do
+            if info.until_frame < frame then
+                hot_chunks[key] = nil
+            elseif not sent_this_frame[key] and pending_resync[key] == nil then
+                local wait_frame = awaiting_resync[key]
+                local blocked = false
+                if wait_frame ~= nil then
+                    if frame - wait_frame < 60 then
+                        blocked = true
+                    else
+                        awaiting_resync[key] = nil
+                    end
+                end
+                if not blocked then
+                    local ring = math.max(math.abs(info.cx - ocx), math.abs(info.cy - ocy))
+                    if ring == 1 or ring == 2 then
+                        candidates[#candidates + 1] = {
+                            cx = info.cx,
+                            cy = info.cy,
+                            ring = ring,
+                        }
+                    end
+                end
+            end
+        end
+        local count = #candidates
+        if count > 0 then
+            table.sort(candidates, compare_hot_candidates)
+            local take = math.min(count, MAX_HOT_CHUNKS_PER_TICK)
+            local start = hot_cursor % count
+            local hot_ring1 = {}
+            local hot_ring2 = {}
+            for i = 0, take - 1 do
+                local cand = candidates[((start + i) % count) + 1]
+                if cand.ring == 1 then
+                    hot_ring1[#hot_ring1 + 1] = cand
+                else
+                    hot_ring2[#hot_ring2 + 1] = cand
+                end
+            end
+            hot_cursor = (start + take) % count
+            if #hot_ring1 > 0 then
+                local sent_r1 = false
+                for i = 1, #hot_ring1 do
+                    if send_chunks(hot_ring1[i].cx, hot_ring1[i].cy, sent_this_frame) then
+                        sent_r1 = true
+                    end
+                end
+                if sent_r1 then
+                    net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 1, 16)) .. next_pos_data())
+                end
+            end
+            if #hot_ring2 > 0 then
+                local sent_r2 = false
+                for i = 1, #hot_ring2 do
+                    if send_chunks(hot_ring2[i].cx, hot_ring2[i].cy, sent_this_frame) then
+                        sent_r2 = true
+                    end
+                end
+                if sent_r2 then
+                    net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 2, 16)) .. next_pos_data())
+                end
+            end
+        end
     end
     return sent_pos
 end
@@ -326,6 +442,10 @@ function world_sync.on_world_update()
         announced_chunks = {}
         pending_resync = {}
         awaiting_resync = {}
+        last_encoded_blob = {}
+        hot_chunks = {}
+        last_inbound_frame = {}
+        hot_cursor = 0
         last_pos_sent = nil
     end
     local cx, cy = GameGetCameraPos()
@@ -345,6 +465,19 @@ function world_sync.on_world_update()
     for key, coord in pairs(announced_chunks) do
         if not should_keep_chunk(coord[1], coord[2], ocx, ocy, cx, cy, is_notplayer) then
             announced_chunks[key] = nil
+            last_encoded_blob[key] = nil
+            hot_chunks[key] = nil
+            last_inbound_frame[key] = nil
+        end
+    end
+    for key, info in pairs(hot_chunks) do
+        if info.until_frame < frame or not should_keep_chunk(info.cx, info.cy, ocx, ocy, cx, cy, is_notplayer) then
+            hot_chunks[key] = nil
+        end
+    end
+    for key, in_frame in pairs(last_inbound_frame) do
+        if frame - in_frame >= INBOUND_SUPPRESS_FRAMES then
+            last_inbound_frame[key] = nil
         end
     end
 
@@ -421,6 +554,7 @@ local EncodedAreaHeader_const_ptr = ffi.typeof("struct EncodedAreaHeader const*"
 local ENCODED_HEADER_SIZE = ffi.sizeof(world.EncodedAreaHeader)
 
 function world_sync.handle_world_data(datum)
+    local applied_key = nil
     if #datum >= ENCODED_HEADER_SIZE then
         local header = ffi.cast(EncodedAreaHeader_const_ptr, ffi.cast("char const*", datum))
         local x, y, w, h = header.x, header.y, header.width, header.height
@@ -435,6 +569,7 @@ function world_sync.handle_world_data(datum)
         end
         pending_resync[key] = nil
         awaiting_resync[key] = nil
+        applied_key = key
     end
 
     if rust_decode_ready then
@@ -444,6 +579,7 @@ function world_sync.handle_world_data(datum)
         local ok, res = pcall(ewext.decode_area, ptr, #datum)
         if ok then
             last_decoded_pixels = res or 0
+            mark_chunk_inbound_applied(applied_key)
             return
         end
         -- Drop this packet rather than retrying it in Lua. decode_area's error
@@ -469,6 +605,7 @@ function world_sync.handle_world_data(datum)
     local header = ffi.cast(EncodedAreaHeader_const_ptr, ffi.cast("char const*", datum))
     local runs = ffi.cast(PixelRun_const_ptr, ffi.cast("const char*", datum) + ENCODED_HEADER_SIZE)
     world.decode(grid_world, header, runs)
+    mark_chunk_inbound_applied(applied_key)
 end
 
 -- Pixels the last native decode actually wrote, and how many blobs it has
