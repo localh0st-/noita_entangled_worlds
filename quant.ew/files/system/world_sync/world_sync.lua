@@ -152,7 +152,8 @@ local last_pos_sent = nil
 
 local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
     local frame = GameGetFrameNum()
-    local half = math.floor(int / 2)
+    local fast_int = math.max(1, math.floor(int / 2))
+    local odd_phase = fast_int > 1 and 1 or 0
     local sent_pos = false
     local function next_pos_data()
         if not sent_pos then
@@ -161,35 +162,38 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
         end
         return tostring(ctx.proxy_opt.world_num)
     end
+    local own_ring0_pri = ctx.is_host and 0 or 4
 
-    if frame % int == 0 then
+    -- Ring 0 (center chunk): every `fast_int` frames (2 frames / 30 Hz at default int=4).
+    if frame % fast_int == 0 then
         send_chunks(ocx, ocy)
         local pri = priority
-        if give_0 then
-            pri = 0
+        if give_0 and priority >= 16 then
+            pri = own_ring0_pri
         end
         net.proxy_bin_send(KEY_WORLD_END, string.char(pri) .. next_pos_data())
     end
-    if frame % int == half then
+    -- Ring 1 (8 onscreen chunks around player): 4 chunks per `fast_int` frames
+    -- (full ring every 4 frames / 15 Hz at default int=4, 4x faster than before).
+    if frame % fast_int == 0 then
         if iter_fast == 0 then
             send_chunks(ocx + 1, ocy)
             send_chunks(ocx + 1, ocy + 1)
-        elseif iter_fast == 1 then
             send_chunks(ocx, ocy + 1)
             send_chunks(ocx - 1, ocy + 1)
-        elseif iter_fast == 2 then
+        else
             send_chunks(ocx - 1, ocy)
             send_chunks(ocx - 1, ocy - 1)
-        else
             send_chunks(ocx, ocy - 1)
             send_chunks(ocx + 1, ocy - 1)
         end
         net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 1, 16)) .. next_pos_data())
-        iter_fast = (iter_fast + 1) % 4
+        iter_fast = (iter_fast + 1) % 2
     end
-    local ring2_period = int * 2
-    local ring2_phase = math.min(3, ring2_period - 1)
-    if frame % ring2_period == ring2_phase then
+    -- Ring 2 (16 outer onscreen chunks): 4 chunks per `fast_int` frames on the
+    -- alternating phase (full ring every 8 frames / 7.5 Hz at default int=4,
+    -- 4x faster than before).
+    if frame % fast_int == odd_phase then
         if iter_slow == 0 then
             send_chunks(ocx + 2, ocy - 1)
             send_chunks(ocx + 2, ocy)
@@ -214,9 +218,11 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
         net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 2, 16)) .. next_pos_data())
         iter_slow = (iter_slow + 1) % 4
     end
-    local ring3_period = int * 2
-    local ring3_phase = math.min(1, ring3_period - 1)
-    if (priority == 0 and not GameHasFlagRun("ending_game_completed")) and frame % ring3_period == ring3_phase then
+    -- Ring 3 (24 offscreen chunks): 4 chunks every `int` frames (full ring
+    -- every 24 frames / 2.5 Hz at default int=4). Priority 8 (host) / 9 (client)
+    -- always yields to any peer that has the chunk onscreen (priority 0..6).
+    local ring3_phase = math.min(3, int - 1)
+    if (priority < 16 and not GameHasFlagRun("ending_game_completed")) and frame % int == ring3_phase then
         if iter_slow_2 == 0 then
             send_chunks(ocx + 3, ocy)
             send_chunks(ocx + 3, ocy + 1)
@@ -248,7 +254,8 @@ local function get_all_chunks(ocx, ocy, pos_data, priority, give_0)
             send_chunks(ocx + 3, ocy - 2)
             send_chunks(ocx + 3, ocy - 1)
         end
-        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(priority + 3, 16)) .. next_pos_data())
+        local ring3_pri = ctx.is_host and 8 or 9
+        net.proxy_bin_send(KEY_WORLD_END, string.char(ring3_pri) .. next_pos_data())
         iter_slow_2 = (iter_slow_2 + 1) % 6
     end
     return sent_pos
@@ -297,7 +304,8 @@ local function discover_new_chunks(ocx, ocy, cx, cy, is_notplayer, base_pri, pos
         end
     end
     if sent_any then
-        net.proxy_bin_send(KEY_WORLD_END, string.char(math.min(base_pri + 3, 16)) .. pos_data)
+        local discover_pri = base_pri >= 16 and 16 or (ctx.is_host and 8 or 9)
+        net.proxy_bin_send(KEY_WORLD_END, string.char(discover_pri) .. pos_data)
     end
     return sent_any
 end
@@ -363,26 +371,30 @@ function world_sync.on_world_update()
         pos_data = tostring(world_num)
     end
     local sent_pos
-    local base_pri = 0
+    -- Host-preferred onscreen authority: Host Rings 0..2 use priority 0..2,
+    -- Client Rings 0..2 use priority 4..6, and offscreen Ring 3 uses 8 (host)
+    -- or 9 (client). This avoids split-authority chunk seams whenever players
+    -- share an area while still handing full authority to clients away from host.
+    local base_pri = ctx.is_host and 0 or 4
     if math.abs(cx - ocx) > 2 or math.abs(cy - ocy) > 2 then
         if ctx.spectating_over_peer_id ~= nil and ctx.spectating_over_peer_id ~= ctx.my_id then
             base_pri = 16
             if frame % 3 ~= 2 then
                 sent_pos = get_all_chunks(cx, cy, pos_data, 16, false)
             else
-                sent_pos = get_all_chunks(ocx, ocy, pos_data, 16, true)
+                sent_pos = get_all_chunks(ocx, ocy, pos_data, 16, not is_notplayer)
             end
         else
             if EntityHasTag(ctx.my_player.entity, "ew_notplayer") then
                 base_pri = 16
             end
-            sent_pos = get_all_chunks(ocx, ocy, pos_data, base_pri, true)
+            sent_pos = get_all_chunks(ocx, ocy, pos_data, base_pri, false)
         end
     else
         if EntityHasTag(ctx.my_player.entity, "ew_notplayer") then
             base_pri = 16
         end
-        sent_pos = get_all_chunks(ocx, ocy, pos_data, base_pri, true)
+        sent_pos = get_all_chunks(ocx, ocy, pos_data, base_pri, false)
     end
 
     -- Immediately announce newly loaded chunks in the active player + camera
@@ -396,7 +408,7 @@ function world_sync.on_world_update()
         if not sent_pos then
             -- Immediately notify the proxy of chunk/camera movement even on an
             -- off-cadence frame so should_kill does not unload new chunks.
-            net.proxy_bin_send(KEY_WORLD_END, string.char(0) .. full_pos)
+            net.proxy_bin_send(KEY_WORLD_END, string.char(base_pri) .. full_pos)
         end
         last_pos_sent = full_pos
     end
