@@ -10,8 +10,14 @@ use crate::{bookkeeping::save_state::SaveStateEntry, net::RunInfo};
 
 /// Entries directly inside Noita's `save00/` directory that must NEVER be wiped or swapped.
 /// `persistent/` stores permanent meta-progress (unlocks, spells, flags, cosmetics).
+/// `stats/` stores lifetime run history and Progress screen stats.
 /// `mod_config.xml` stores enabled mods (including `quant.ew`).
-const PRESERVED_SAVE00_ENTRIES: &[&str] = &["persistent", "mod_config.xml", "steam_autocloud.vdf"];
+const PRESERVED_SAVE00_ENTRIES: &[&str] = &[
+    "persistent",
+    "stats",
+    "mod_config.xml",
+    "steam_autocloud.vdf",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SaveSlotMeta {
@@ -327,7 +333,7 @@ impl SaveSlotManager {
         let has_proxy_save = run_info_path.exists();
 
         let noita_dir = self.slot_noita_save_dir(slot_id);
-        let has_noita_save = dir_has_any_entry(&noita_dir);
+        let has_noita_save = dir_has_noita_run(&noita_dir);
 
         SlotSummary {
             seed,
@@ -457,11 +463,9 @@ fn is_preserved_entry(name: &std::ffi::OsStr) -> bool {
         .is_some_and(|s| PRESERVED_SAVE00_ENTRIES.contains(&s))
 }
 
-fn dir_has_any_entry(dir: &Path) -> bool {
-    fs::read_dir(dir)
-        .ok()
-        .and_then(|mut rd| rd.next())
-        .is_some()
+/// Returns `true` if `dir` contains active Noita run files (not just stray metadata like `stats/`).
+fn dir_has_noita_run(dir: &Path) -> bool {
+    dir.join("player.xml").exists() || dir.join("world_state.xml").exists()
 }
 
 /// Atomically stages a snapshot of `save00/` run files (excluding `persistent` and
@@ -762,6 +766,55 @@ mod tests {
         assert!(mgr.delete_slot(&slot2.id).is_ok());
         assert_eq!(mgr.slots().len(), 1);
         assert_eq!(mgr.active_slot_id(), "slot_1");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preserves_stats_and_ignores_non_run_files_in_summary() {
+        let root = temp_test_dir("stats_summary");
+        let noita_save = root.join("noita_save");
+        let save00 = noita_save.join("save00");
+        let slots_root = root.join("save_slots");
+
+        write_file(&save00.join("player.xml"), "<SinglePlayer/>");
+        write_file(&save00.join("stats/stats.xml"), "<Stats sp='1'/>");
+
+        let mut mgr = SaveSlotManager::new(&slots_root, None);
+        mgr.activate_slot_for_launch(&noita_save).unwrap();
+        assert_eq!(
+            fs::read_to_string(save00.join("stats/stats.xml")).unwrap(),
+            "<Stats sp='1'/>"
+        );
+
+        // Simulate MP writing new stats while no active run files exist at game over
+        write_file(&save00.join("stats/session_mp.xml"), "<Session mp='1'/>");
+        assert!(
+            mgr.deactivate_and_restore_singleplayer(&noita_save)
+                .unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(save00.join("stats/stats.xml")).unwrap(),
+            "<Stats sp='1'/>"
+        );
+        assert_eq!(
+            fs::read_to_string(save00.join("stats/session_mp.xml")).unwrap(),
+            "<Session mp='1'/>"
+        );
+        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+
+        // Stray non-run files (e.g. legacy stats/) do not mark a slot as having a saved run
+        write_file(
+            &mgr.slot_noita_save_dir("slot_1").join("stats/old.xml"),
+            "<Old/>",
+        );
+        assert!(!mgr.slot_summary("slot_1").has_noita_save);
+
+        write_file(
+            &mgr.slot_noita_save_dir("slot_1").join("world_state.xml"),
+            "<WorldState/>",
+        );
+        assert!(mgr.slot_summary("slot_1").has_noita_save);
 
         let _ = fs::remove_dir_all(&root);
     }

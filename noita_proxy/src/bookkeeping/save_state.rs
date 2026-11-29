@@ -91,11 +91,41 @@ impl SaveState {
     }
 
     pub(crate) fn reset(&self) {
+        self.inner
+            .game_started
+            .store(false, atomic::Ordering::SeqCst);
         fs::remove_dir_all(&self.path).ok();
         fs::create_dir_all(&self.path).ok();
     }
 
     fn path_for_filename(&self, filename: &str) -> PathBuf {
         self.path.join(format!("{filename}.bit"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_clears_game_started_until_restarted() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("ew_save_state_reset_test_{pid}"));
+        let _ = fs::remove_dir_all(&dir);
+
+        let state = SaveState::new(&dir);
+        state.mark_game_started();
+        state.save(&RunInfo { seed: 12345 });
+        assert_eq!(state.load::<RunInfo>().map(|r| r.seed), Some(12345));
+
+        state.reset();
+        state.save(&RunInfo { seed: 67890 });
+        assert!(state.load::<RunInfo>().is_none());
+
+        state.mark_game_started();
+        state.save(&RunInfo { seed: 67890 });
+        assert_eq!(state.load::<RunInfo>().map(|r| r.seed), Some(67890));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
