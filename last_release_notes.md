@@ -1,19 +1,12 @@
-## Noita Entangled Worlds v1.6.17
+## Noita Entangled Worlds v1.6.18
 
-Teammate HUD, optional Holy Mountain warp, per-slot crash-backup recovery UI, duplicate prop fixes, and team event toasts:
+Fix for invulnerable (zero-damage) enemies in entity sync:
 
-- **In-game Teammate Status HUD**:
-  - Compact bottom-left overlay showing each teammate's color-coded HP, `[STATUE]` / `[DEAD]` / `[DC]` status, and distance in meters.
-  - Toggleable at runtime via in-game mod settings (**misc → teammate status hud**, on by default).
-- **Optional Holy Mountain Warp (late join & catch-up)**:
-  - New host setting (**Allow Holy Mountain warp (late join)**, off by default).
-  - Adds a **Warp** button next to living teammates inside a Holy Mountain in the proxy player list (works across all Noita languages), plus automatic warp for fresh late joiners spawning at the surface while a teammate is deeper inside a Holy Mountain, with 2 seconds of `PROTECTION_ALL` on arrival.
-- **Per-Save-Slot Crash Backups & Recovery UI**:
-  - Shows **Crash backup: \<age\>** and a manual **Restore Backup** button in the Lobby tab; resetting a save slot also clears that slot's `player_backup.dat`.
-- **Hiisi Base Duplicate Props Fix & Team Event Toasts**:
-  - Kills orphaned chunk-reloaded `ew_des` ghost props and spatially deduplicates newly spawned `ew_synced` physics props (e.g. Hiisi Base beds/props) spawned on top of already-tracked remote props.
-  - Broadcasts reliable team-wide in-game notifications when a boss is defeated (`Boss defeated: <Name>!`) or a teammate angers the gods in a Holy Mountain (`<Name> angered the gods!`).
-- Includes all `v1.6.16` features (powerful/rapid-fire wand lag fixes and incremental crash-recovery autosave).
+- **Fix invulnerable enemies (`ew_immortal` / HP sync)**:
+  - Strip any leaked `ew_immortal` component (and reset `wait_for_kill_flag_on_death` / `physics_objects_damage`) when an entity becomes locally tracked or transferred, and strip `ew_immortal` from taken-over items/wands.
+  - Added a self-healing guard in `immortal.lua` so if a locally owned entity (`ew_gid_lid.value_bool == true`) still carries `ew_immortal`, it immediately removes it and lets full damage through.
+  - Updated `LocalDiffModelTracker::update_entity` and `SpawnOnce::Enemy` to look up `DamageModelComponent` including disabled components (and fall back to `entity.kill()` when absent on `SpawnOnce::Enemy`).
+- Includes all `v1.6.17` features (in-game Teammate Status HUD, optional Holy Mountain warp for late join / catch-up, per-save-slot crash backup UI, Hiisi Base duplicate prop fix, and boss/Stevari team event toasts).
 
 ## Installation
 

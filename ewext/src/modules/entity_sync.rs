@@ -243,9 +243,9 @@ impl EntitySync {
                                         self.shared_gold_drops,
                                         &mut self.entity_manager,
                                     )?;
-                                    if let Some(damage) = entity
-                                        .try_get_first_component::<DamageModelComponent>(None)?
-                                    {
+                                    let damage: Option<DamageModelComponent> =
+                                        entity.try_get_first_component_including_disabled(None)?;
+                                    if let Some(damage) = damage {
                                         for lua in entity
                                             .iter_all_components_of_type::<LuaComponent>(None)?
                                         {
@@ -283,6 +283,8 @@ impl EntitySync {
                                                 responsible_entity,
                                             )?;
                                         }
+                                    } else {
+                                        entity.kill();
                                     }
                                 }
                             }

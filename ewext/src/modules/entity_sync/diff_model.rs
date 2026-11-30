@@ -544,8 +544,8 @@ impl LocalDiffModelTracker {
             release_held_physics_if_world_exists(&mut handle, x, y)?;
         }
 
-        if let Some(damage) =
-            handle.try_get_first_component::<DamageModelComponent>(ComponentTag::None)
+        if let Some(damage) = handle
+            .try_get_first_component_including_disabled::<DamageModelComponent>(ComponentTag::None)
         {
             let hp = damage.hp()?;
             info.hp = hp as f32;
@@ -960,7 +960,18 @@ impl LocalDiffModel {
         gid: Gid,
         entity_manager: &mut EntityManager,
     ) -> eyre::Result<Lid> {
+        let had_immortal =
+            entity.remove_all_components_of_type::<LuaComponent>(Some("ew_immortal".into()))?;
         let mut handle = entity_manager.handle(entity)?;
+        if had_immortal
+            && let Some(damage) = handle
+                .try_get_first_component_including_disabled::<DamageModelComponent>(
+                    ComponentTag::None,
+                )
+        {
+            damage.set_wait_for_kill_flag_on_death(false)?;
+            damage.set_physics_objects_damage(true)?;
+        }
         self.wait_to_transfer = 16;
         let lid = self.alloc_lid();
         let should_not_serialize = handle
@@ -1857,6 +1868,7 @@ impl RemoteDiffModel {
             && (item_in_my_inventory(entity)? || item_in_entity_inventory(entity)?);
         if taken_over {
             handle.remove_tag(const { CachedTag::from_tag(DES_TAG) })?;
+            entity.remove_all_components_of_type::<LuaComponent>(Some("ew_immortal".into()))?;
             with_entity_scripts(handle, |luac| {
                 luac.set_script_throw_item(
                     "mods/quant.ew/files/system/entity_sync_helper/item_notify.lua".into(),
