@@ -148,6 +148,7 @@ local function load_modules()
     ctx.load_system("sampo")
     ctx.load_system("meat")
     ctx.load_system("boss_damage")
+    ctx.load_system("player_backup")
     if ctx.proxy_opt.shared_gold_drops then
         ctx.load_system("gold_sync")
     end
@@ -192,6 +193,12 @@ local function fire()
         end
     end
 end
+
+local des_proj_sync_frame = -1
+local des_proj_sync_count = 0
+local MAX_DES_PROJECTILES_PER_FRAME = 16
+local reduce_remote_particles = false
+local reduce_remote_particles_frame = -60
 
 function OnProjectileFired(
     shooter_id,
@@ -265,6 +272,7 @@ function OnProjectileFired(
     player_fns.set_projectile_seed(shooter_player_data, shooter_id - 1, rng, true)
     player_fns.set_projectile_seed(shooter_player_data, entity_that_shot, rng, shot_is_anchor)
     player_fns.set_projectile_seed(shooter_player_data, projectile_id, rng)
+    local is_remote_shooter = shooter_player_data.peer_id ~= ctx.my_id
     for _, lua in ipairs(EntityGetComponent(projectile_id, "LuaComponent") or {}) do
         local src = ComponentGetValue2(lua, "script_source_file")
         if
@@ -278,6 +286,15 @@ function OnProjectileFired(
                 "VariableStorageComponent",
                 { name = "ew_transmutation", value_int = rng }
             )
+        elseif
+            is_remote_shooter
+            and (
+                src == "data/entities/projectiles/deck/pebble_player.xml"
+                or src == "data/scripts/animals/wand_ghost.lua"
+                or src == "data/scripts/animals/pebble_player_spawn.lua"
+            )
+        then
+            EntityRemoveComponent(projectile_id, lua)
         end
     end
     local n = EntityGetFilename(projectile_id)
@@ -290,7 +307,7 @@ function OnProjectileFired(
         if body ~= nil then
             ComponentSetValue2(body, "destroy_body_if_entity_destroyed", true)
         end
-        if shooter_player_data.peer_id ~= ctx.my_id and string.sub(n, 1, 31) == "data/entities/items/pickup/egg_" then
+        if is_remote_shooter and string.sub(n, 1, 31) == "data/entities/items/pickup/egg_" then
             local exp = EntityGetFirstComponentIncludingDisabled(projectile_id, "ExplodeOnDamageComponent")
             if exp ~= nil then
                 ComponentObjectSetValue2(exp, "config_explosion", "load_this_entity", "")
@@ -301,12 +318,20 @@ function OnProjectileFired(
         local body = EntityGetFirstComponentIncludingDisabled(projectile_id, "PhysicsBody2Component")
         local proj = EntityGetFirstComponentIncludingDisabled(projectile_id, "ProjectileComponent")
         local life = EntityGetFirstComponentIncludingDisabled(projectile_id, "LifetimeComponent")
-        if outlives(proj, 4) or outlives(life, 4) then
-            if EntityGetIsAlive(projectile_id) then
-                ewext.sync_projectile(projectile_id, shooter_player_data.peer_id, rng)
-            end
+        local now_frame = GameGetFrameNum()
+        if now_frame ~= des_proj_sync_frame then
+            des_proj_sync_frame = now_frame
+            des_proj_sync_count = 0
         end
-        if shooter_player_data.peer_id ~= ctx.my_id then
+        if
+            des_proj_sync_count < MAX_DES_PROJECTILES_PER_FRAME
+            and (outlives(proj, 4) or outlives(life, 4))
+            and EntityGetIsAlive(projectile_id)
+        then
+            des_proj_sync_count = des_proj_sync_count + 1
+            ewext.sync_projectile(projectile_id, shooter_player_data.peer_id, rng)
+        end
+        if is_remote_shooter then
             if proj ~= nil then
                 local lif = ComponentGetValue2(proj, "lifetime")
                 if lif > 0 then
@@ -327,15 +352,21 @@ function OnProjectileFired(
         end
     end
     np.SetProjectileSpreadRNG(rng)
-    if shooter_player_data.peer_id ~= ctx.my_id then
-        for _, com in ipairs(EntityGetComponent(projectile_id, "LuaComponent") or {}) do
-            local s = ComponentGetValue2(com, "script_source_file")
-            if
-                s == "data/entities/projectiles/deck/pebble_player.xml"
-                or s == "data/scripts/animals/wand_ghost.lua"
-                or s == "data/scripts/animals/pebble_player_spawn.lua"
-            then
-                EntityRemoveComponent(projectile_id, com)
+    if is_remote_shooter then
+        local now_frame = GameGetFrameNum()
+        if now_frame - reduce_remote_particles_frame >= 60 then
+            reduce_remote_particles_frame = now_frame
+            reduce_remote_particles = ModSettingGet("quant.ew.reduce_remote_particles") == true
+        end
+        if reduce_remote_particles then
+            for _, comp in ipairs(EntityGetComponent(projectile_id, "ParticleEmitterComponent") or {}) do
+                EntitySetComponentIsEnabled(projectile_id, comp, false)
+            end
+            for _, comp in ipairs(EntityGetComponent(projectile_id, "SpriteParticleEmitterComponent") or {}) do
+                EntitySetComponentIsEnabled(projectile_id, comp, false)
+            end
+            for _, comp in ipairs(EntityGetComponent(projectile_id, "LightComponent") or {}) do
+                EntitySetComponentIsEnabled(projectile_id, comp, false)
             end
         end
     end

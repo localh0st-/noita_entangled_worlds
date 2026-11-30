@@ -921,6 +921,7 @@ impl NetManager {
             NetMsg::EndRun => {
                 state.try_ms_write(&ws_encode_proxy("end_run", self.peer.my_id().to_string()));
                 self.player_run_status.lock().unwrap().clear();
+                self.init_settings.save_state.clear_player_backup();
                 self.run_ended_signal.store(true, Ordering::Relaxed);
             }
             NetMsg::PlayerRunStatus(status) => {
@@ -1340,6 +1341,9 @@ impl NetManager {
 
         let progress = settings.progress.join(",");
         state.try_ws_write_option("progress", progress.as_str());
+        if let Some(backup) = self.init_settings.save_state.load_player_backup() {
+            state.try_ws_write_option("player_backup", backup.as_str());
+        }
 
         state.try_ms_write(&NoitaInbound::Ready {
             my_peer_id: self.peer.my_id().into(),
@@ -1729,6 +1733,16 @@ impl NetManager {
                 diag.decode_last_ms = last_tenths as f32 / 10.0;
                 diag.decode_native = native;
                 diag.decode_budget_ms = budget_tenths as f32 / 10.0;
+            }
+            Some("player_backup") => {
+                if let Some(payload) = msg.next() {
+                    self.init_settings
+                        .save_state
+                        .save_player_backup(payload.as_bytes());
+                }
+            }
+            Some("clear_player_backup") => {
+                self.init_settings.save_state.clear_player_backup();
             }
             Some("flush") => self.peer.flush(),
             key => {

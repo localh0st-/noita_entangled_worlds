@@ -96,6 +96,34 @@ impl SaveState {
             .store(false, atomic::Ordering::SeqCst);
         fs::remove_dir_all(&self.path).ok();
         fs::create_dir_all(&self.path).ok();
+        self.clear_player_backup();
+    }
+
+    pub(crate) fn save_player_backup(&self, data: &[u8]) {
+        let path = self.player_backup_path();
+        let tmp = path.with_extension("tmp");
+        if let Err(err) = fs::write(&tmp, data) {
+            error!("Error writing player backup tmp: {err}");
+            return;
+        }
+        if let Err(err) = fs::rename(&tmp, &path) {
+            let _ = fs::write(&path, data);
+            let _ = fs::remove_file(&tmp);
+            warn!("Fallback write for player backup: {err}");
+        }
+    }
+
+    pub(crate) fn load_player_backup(&self) -> Option<String> {
+        fs::read_to_string(self.player_backup_path()).ok()
+    }
+
+    pub(crate) fn clear_player_backup(&self) {
+        let _ = fs::remove_file(self.player_backup_path());
+    }
+
+    fn player_backup_path(&self) -> PathBuf {
+        let base = self.path.parent().unwrap_or(&self.path);
+        base.join("player_backup.dat")
     }
 
     fn path_for_filename(&self, filename: &str) -> PathBuf {

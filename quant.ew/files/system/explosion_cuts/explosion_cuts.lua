@@ -62,7 +62,11 @@ end
 
 local first = true
 
-local function hole(item)
+local MAX_HOLE_CUTS_PER_FRAME = 16
+local hole_cuts_this_frame = 0
+local hole_dedup = {}
+
+local function hole(item, data)
     local ce = EntityGetFirstComponent(item, "CellEaterComponent")
     if
         ce == nil
@@ -70,59 +74,95 @@ local function hole(item)
         or ComponentGetValue2(ce, "limited_materials")
         or EntityGetFirstComponent(item, "PhysicsBodyComponent") ~= nil
     then
-        return
+        return nil
     end
-    local r = 0
     local x, y = EntityGetTransform(item)
-    local n = ComponentGetValue2(ce, "radius")
-    if hole_last[item] ~= nil then
-        local lx, ly = hole_last[item][1], hole_last[item][2]
-        if lx ~= x or y ~= ly then
-            local dx = x - lx
-            local dy = y - ly
-            r = math.sqrt(dx * dx + dy * dy)
-            local inp = math.floor(x)
-                .. " "
-                .. math.floor(lx)
-                .. " "
-                .. math.floor(y)
-                .. " "
-                .. math.floor(ly)
-                .. " "
-                .. n
-                .. " "
-                .. math.floor(ComponentGetValue2(ce, "eat_probability"))
-            net.proxy_send("cut_through_world_line", inp)
-        end
-    else
-        local inp = math.floor(x)
-            .. " "
-            .. math.floor(y)
-            .. " "
-            .. math.floor(n)
-            .. " "
-            .. math.floor(0)
-            .. " "
-            .. math.floor(ComponentGetValue2(ce, "eat_probability"))
-        net.proxy_send("cut_through_world_circle", inp)
+    if x == nil then
+        return nil
     end
-    hole_last[item] = { x, y }
-    return r
+    local n = ComponentGetValue2(ce, "radius")
+    local prev = hole_last[item]
+    if prev ~= nil then
+        local lx, ly = prev[1], prev[2]
+        local dx = x - lx
+        local dy = y - ly
+        if dx * dx + dy * dy < 4 then
+            return 0
+        end
+        if hole_cuts_this_frame < MAX_HOLE_CUTS_PER_FRAME then
+            local key = math.floor(x / 8) .. ":" .. math.floor(y / 8) .. ":" .. math.floor(n)
+            if not hole_dedup[key] then
+                hole_dedup[key] = true
+                hole_cuts_this_frame = hole_cuts_this_frame + 1
+                local inp = math.floor(x)
+                    .. " "
+                    .. math.floor(lx)
+                    .. " "
+                    .. math.floor(y)
+                    .. " "
+                    .. math.floor(ly)
+                    .. " "
+                    .. n
+                    .. " "
+                    .. math.floor(ComponentGetValue2(ce, "eat_probability"))
+                net.proxy_send("cut_through_world_line", inp)
+            end
+        end
+        prev[1], prev[2] = x, y
+        return dx * dx + dy * dy
+    else
+        if hole_cuts_this_frame < MAX_HOLE_CUTS_PER_FRAME then
+            local key = math.floor(x / 8) .. ":" .. math.floor(y / 8) .. ":" .. math.floor(n)
+            if not hole_dedup[key] then
+                hole_dedup[key] = true
+                hole_cuts_this_frame = hole_cuts_this_frame + 1
+                local inp = math.floor(x)
+                    .. " "
+                    .. math.floor(y)
+                    .. " "
+                    .. math.floor(n)
+                    .. " "
+                    .. math.floor(0)
+                    .. " "
+                    .. math.floor(ComponentGetValue2(ce, "eat_probability"))
+                net.proxy_send("cut_through_world_circle", inp)
+            end
+        end
+        hole_last[item] = { x, y }
+        return 0
+    end
 end
 
 local function update(ent)
+    local data = alive[ent]
+    if data ~= nil then
+        local x, y = EntityGetTransform(ent)
+        if x ~= nil then
+            if data.expl ~= nil then
+                data.expl[1] = x
+                data.expl[2] = y
+            end
+            if data.del ~= nil then
+                data.del[1] = x
+                data.del[2] = y
+            end
+        end
+        if data.eater then
+            hole(ent, data)
+        end
+        return
+    end
+
     local proj = EntityGetFirstComponentIncludingDisabled(ent, "ProjectileComponent")
     if
         proj ~= nil
         and (ComponentGetValue2(proj, "on_death_explode") or ComponentGetValue2(proj, "on_lifetime_out_explode"))
     then
-        local x, y = EntityGetTransform(ent)
         local r = ComponentObjectGetValue2(proj, "config_explosion", "explosion_radius")
         if r > 4 then
-            if alive[ent] == nil then
-                alive[ent] = {}
-            end
-            alive[ent].expl = {
+            local x, y = EntityGetTransform(ent)
+            data = {}
+            data.expl = {
                 x,
                 y,
                 r,
@@ -133,23 +173,20 @@ local function update(ent)
                 ComponentObjectGetValue2(proj, "config_explosion", "create_cell_material"),
                 ComponentObjectGetValue2(proj, "config_explosion", "create_cell_probability"),
             }
-        elseif alive[ent] ~= nil and alive[ent].expl ~= nil then
-            alive[ent].expl = nil
         end
     end
     local mat = EntityGetFirstComponent(ent, "MagicConvertMaterialComponent")
     if mat ~= nil and ComponentGetValue2(mat, "from_material_tag") == "[solid]" then
         local x, y = EntityGetTransform(ent)
-        if alive[ent] == nil then
-            alive[ent] = {}
-        end
-        alive[ent].del = { x, y, ComponentGetValue2(mat, "radius"), ComponentGetValue2(mat, "to_material") }
+        data = data or {}
+        data.del = { x, y, ComponentGetValue2(mat, "radius"), ComponentGetValue2(mat, "to_material") }
     end
-    if hole(ent) ~= nil then
-        if alive[ent] == nil then
-            alive[ent] = {}
-        end
-        alive[ent].eater = true
+    if hole(ent, data) ~= nil then
+        data = data or {}
+        data.eater = true
+    end
+    if data ~= nil then
+        alive[ent] = data
     end
 end
 
@@ -191,6 +228,8 @@ function mod.on_world_update()
     if not ctx.is_host then
         return
     end
+    hole_cuts_this_frame = 0
+    hole_dedup = {}
     -- Deduplicate overlapping same-frame explosions (within an 8x8 px cell) and
     -- cap summed explosion radii per frame so intense explosion chains cannot
     -- stall the host proxy's network loop or burst-flood clients.
@@ -265,16 +304,26 @@ function mod.on_world_update()
             exists = true
         end
     end
+    local del_dedup = {}
+    local del_sent = 0
     for i = 1, #pending_del do
+        if del_sent >= MAX_HOLE_CUTS_PER_FRAME then
+            break
+        end
         local del = pending_del[i]
-        local inp = math.floor(del[1])
-            .. " "
-            .. math.floor(del[2])
-            .. " "
-            .. math.floor(del[3])
-            .. " "
-            .. math.floor(del[4])
-        net.proxy_send("cut_through_world_circle", inp)
+        local key = math.floor(del[1] / 8) .. ":" .. math.floor(del[2] / 8) .. ":" .. math.floor(del[3])
+        if not del_dedup[key] then
+            del_dedup[key] = true
+            del_sent = del_sent + 1
+            local inp = math.floor(del[1])
+                .. " "
+                .. math.floor(del[2])
+                .. " "
+                .. math.floor(del[3])
+                .. " "
+                .. math.floor(del[4])
+            net.proxy_send("cut_through_world_circle", inp)
+        end
     end
     for _, ent in ipairs(new_ents) do
         update(ent)

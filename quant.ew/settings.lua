@@ -278,6 +278,13 @@ local function build_settings()
                     scope = MOD_SETTING_SCOPE_RUNTIME,
                 },
                 {
+                    id = "reduce_remote_particles",
+                    ui_name = "reduce teammate wand particles",
+                    ui_description = "disables particles and lights on remote teammates' projectiles to reduce lag during heavy wand spam",
+                    value_default = false,
+                    scope = MOD_SETTING_SCOPE_RUNTIME,
+                },
+                {
                     id = "flex",
                     ui_name = "flexible updates",
                     ui_description = "some esotaric chunk thing, may help performance, buggy",

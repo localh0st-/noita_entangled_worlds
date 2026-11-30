@@ -1,11 +1,16 @@
-## Noita Entangled Worlds v1.6.15
+## Noita Entangled Worlds v1.6.16
 
-Configurable HP percentage on Holy Mountain gold revives:
+Rapid/powerful wand lag fixes and incremental crash-recovery autosave:
 
-- **Configurable Gold revive HP %**: Added a **Gold revive HP %** slider (`1%`–`100%`, default **25%**) right under **Revive in Holy Mountain (gold)** in **Local Health (Alternate)**. Paying gold revives the fallen teammate at the configured percentage of post-penalty max HP (minimum 10 HP), while throwing the Heart Statue at a **Full HP heart** still revives for free at 75% HP.
-- Includes all `v1.6.14` features (Holy Mountain gold revive for Heart Statues with depth + shared team escalation, toggleable global Tinker with Wands Everywhere, and cause-of-death fixes).
-
-> **Note:** Because `GameSettings` includes the new `revive_in_hm_hp_pct` field, all players in a lobby should update to `v1.6.15`.
+- **Incremental crash-recovery autosave (host & clients)**:
+  - Periodically snapshots your local wands, spells, items, perks, HP, gold, and position to `player_backup.dat` (every 20 seconds, and within 5 seconds of perk pickups) using atomic file writes.
+  - If Noita crashes mid-run and loses or rolls back your local `save00`, relaunching into the same run (`world_seed` + `world_num`) automatically recovers your gear, perks, HP, gold, and position. Clean Save & Quit resumes normally without overwriting Noita's save; cleared automatically on End Run, world reset, and Permadeath death.
+- **Powerful / rapid-fire wand lag fixes**:
+  - Cached static `config_explosion` fields once per projectile in `explosion_cuts.lua` instead of re-reading 7 fields every frame.
+  - Deduplicated and budgeted `CellEaterComponent` (`cut_through_world_line` / `cut_through_world_circle`) and `MagicConvertMaterialComponent` cuts to 16/frame so Matter Eater, Black Hole, and Ground to Sand spam can no longer stall the host proxy.
+  - Merged duplicate `LuaComponent` scans in `OnProjectileFired` and capped per-frame `ewext.sync_projectile` bursts to 16/frame so Divide-By/multicast wands don't flood DES.
+  - Added an optional in-game mod setting (**misc → reduce teammate wand particles**, off by default) to disable particles and lights on remote teammates' projectiles during heavy wand spam.
+- Includes all `v1.6.15` features (Holy Mountain gold revive with configurable HP %, toggleable global Tinker with Wands Everywhere, and cause-of-death fixes).
 
 ## Installation
 
