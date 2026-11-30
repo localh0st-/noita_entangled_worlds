@@ -862,7 +862,10 @@ impl GameSettings {
                 {
                     let mut temp = game_settings.global_twwe.unwrap_or(def.global_twwe);
                     if ui
-                        .checkbox(&mut temp, "Share Tinker with Wands Everywhere globally")
+                        .checkbox(
+                            &mut temp,
+                            "Share Tinker with Wands Everywhere globally",
+                        )
                         .on_hover_text(
                             "Off (default): proximity aura when standing next to a teammate with the perk. On: grants Tinker with Wands Everywhere globally to everyone.",
                         )
