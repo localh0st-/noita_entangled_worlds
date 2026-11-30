@@ -2065,9 +2065,8 @@ fn show_player_list(ui: &mut Ui, netman: &mut NetManStopOnDrop) {
             let username = nicknames.get(&peer).unwrap_or(&peer_str);
             let mina = minas.get(&peer);
             let status = statuses.get(&peer);
-            let can_warp = allow_hm_warp
-                && peer != netman.peer.my_id()
-                && status.is_some_and(|st| st.in_hm);
+            let can_warp =
+                allow_hm_warp && peer != netman.peer.my_id() && status.is_some_and(|st| st.in_hm);
             ui.group(|ui| {
                 if let Some(img) = mina {
                     display_with_labels(
