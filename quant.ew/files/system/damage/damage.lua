@@ -23,7 +23,7 @@ local function damage_received(damage, message, entity_id, add_healing_effect)
     end
 
     module.recent_damage = module.recent_damage + damage
-    if message ~= nil then
+    if damage > 0 and message ~= nil and message ~= "" then
         module.recent_message = message
         module.last_damage_message = GameTextGetTranslatedOrNot(message) .. " from " .. ctx.my_player.name
     end

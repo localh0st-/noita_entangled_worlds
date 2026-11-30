@@ -15,14 +15,22 @@ local status_effects = status_effects
 local module = {}
 
 local last_damage_info = { 0, "unknown", 1 }
+local last_team_death_msg = nil
 
 local pvp
 if ctx.proxy_opt.pvp then
     pvp = dofile_once("mods/quant.ew/files/system/pvp/pvp.lua")
 end
 
-util.add_cross_call("ew_damage_message", function(message, entity_thats_responsible)
-    last_damage_info = { GameGetFrameNum(), message, entity_thats_responsible }
+util.add_cross_call("ew_damage_message", function(damage, message, entity_thats_responsible)
+    if damage == nil or damage <= 0 then
+        return
+    end
+    local frame = GameGetFrameNum()
+    if (message == nil or message == "") and frame - last_damage_info[1] < 10 and last_damage_info[2] ~= "" then
+        message = last_damage_info[2]
+    end
+    last_damage_info = { frame, message, entity_thats_responsible }
     if ctx.proxy_opt.pvp then
         local maybe_player = player_fns.get_player_data_by_local_entity_id(entity_thats_responsible)
         if maybe_player ~= nil and maybe_player.peer_id ~= ctx.my_id then
@@ -259,17 +267,21 @@ end
 
 rpc.opts_everywhere()
 rpc.opts_reliable()
-function rpc.show_death_message(untranslated_message, source_player)
+function rpc.show_death_message(untranslated_message, source_name)
     local message = "unknown"
-    if untranslated_message ~= nil then
-        message = GameTextGetTranslatedOrNot(untranslated_message)
+    if untranslated_message ~= nil and untranslated_message ~= "" then
+        local translated = GameTextGetTranslatedOrNot(untranslated_message)
+        if translated ~= nil and translated ~= "" then
+            message = translated
+        end
     end
-    if source_player ~= nil then
-        message = message .. " from " .. source_player
+    if source_name ~= nil and source_name ~= "" then
+        message = message .. " from " .. source_name
     end
 
     local dead_nickname = ctx.rpc_player_data.name
     local full_msg = dead_nickname .. " died: " .. message
+    last_team_death_msg = full_msg
     GamePrint(full_msg)
 end
 
@@ -283,6 +295,14 @@ local function show_death_message()
         local maybe_player = player_fns.get_player_data_by_local_entity_id(source_ent)
         if maybe_player ~= nil then
             source = maybe_player.name
+        elseif source_ent ~= nil and source_ent ~= 0 and EntityGetIsAlive(source_ent) then
+            local raw_name = EntityGetName(source_ent)
+            if raw_name ~= nil and raw_name ~= "" and raw_name ~= "unknown" then
+                local translated = GameTextGetTranslatedOrNot(raw_name)
+                if translated ~= nil and translated ~= "" then
+                    source = translated
+                end
+            end
         end
         rpc.show_death_message(message, source)
     else
@@ -332,6 +352,7 @@ function fake_unpolymorph()
     assert(not (base64_string == nil or base64_string == ""), "SERIALIZED PLAYER ENTITY STRING IS MISSING !!!")
 
     local player_entity = util.deserialize_entity(base64.decode(base64_string), x, y)
+    GlobalsSetValue("ew_local_player_dead", "")
     np.SetPlayerEntity(player_entity)
 
     EntityKill(notplayer)
@@ -489,28 +510,37 @@ local function do_game_over(message)
     end
     async(function()
         print("Performing do_game_over...")
-        if #(EntityGetAllChildren(ctx.my_player.entity) or {}) ~= 0 then
-            local ent = end_poly_effect(ctx.my_player.entity)
-            if ent ~= nil then
-                polymorph.switch_entity(ent)
+        local target_ent = ctx.my_player.entity
+        if target_ent ~= nil and EntityGetIsAlive(target_ent) then
+            local restored = end_poly_effect(target_ent)
+            if
+                restored == nil
+                and EntityHasTag(target_ent, "ew_notplayer")
+                and GlobalsGetValue("ew_local_player_dead", "") ~= ""
+            then
+                restored = fake_unpolymorph()
+            end
+            if restored ~= nil then
+                polymorph.switch_entity(restored)
                 wait(1)
-                if ctx.my_player.entity ~= nil and EntityGetIsAlive(ctx.my_player.entity) then
-                    local damage_model = EntityGetFirstComponent(ctx.my_player.entity, "DamageModelComponent")
-                    if damage_model ~= nil then
-                        ComponentSetValue2(damage_model, "wait_for_kill_flag_on_death", false)
-                        ComponentSetValue2(damage_model, "ui_report_damage", false)
-                        ComponentSetValue2(damage_model, "hp", 2 ^ -38)
-                        EntityInflictDamage(
-                            ctx.my_player.entity,
-                            1000000,
-                            "DAMAGE_CURSE",
-                            message,
-                            "NONE",
-                            0,
-                            0,
-                            GameGetWorldStateEntity()
-                        )
-                    end
+                target_ent = ctx.my_player.entity
+            end
+            if target_ent ~= nil and EntityGetIsAlive(target_ent) then
+                local damage_model = EntityGetFirstComponentIncludingDisabled(target_ent, "DamageModelComponent")
+                if damage_model ~= nil then
+                    ComponentSetValue2(damage_model, "wait_for_kill_flag_on_death", false)
+                    ComponentSetValue2(damage_model, "ui_report_damage", false)
+                    ComponentSetValue2(damage_model, "hp", 2 ^ -38)
+                    EntityInflictDamage(
+                        target_ent,
+                        1000000,
+                        "DAMAGE_CURSE",
+                        message or "No players are alive",
+                        "NONE",
+                        0,
+                        0,
+                        GameGetWorldStateEntity()
+                    )
                 end
             end
         end
@@ -559,6 +589,17 @@ local function is_entity_in_quick_inventory(entity)
     return true
 end
 
+local function revive_from_heart_statue()
+    GameRemoveFlagRun("ew_flag_notplayer_active")
+    GameRemoveFlagRun("ew_flag_heart_picked_up")
+    local ent_rev = fake_unpolymorph()
+    remove_stuff(ent_rev)
+    polymorph.switch_entity(ent_rev)
+    spectate.disable_throwing(false, ctx.my_player.entity)
+    reduce_hp()
+    first = false
+end
+
 function module.on_world_update()
     local notplayer_active = GameHasFlagRun("ew_flag_notplayer_active")
     local player_ent = ctx.my_player.entity
@@ -592,14 +633,7 @@ function module.on_world_update()
         end
 
         if revive_anywhere then
-            GameRemoveFlagRun("ew_flag_notplayer_active")
-            GameRemoveFlagRun("ew_flag_heart_picked_up")
-            local ent_rev = fake_unpolymorph()
-            remove_stuff(ent_rev)
-            polymorph.switch_entity(ent_rev)
-            spectate.disable_throwing(false, ctx.my_player.entity)
-            reduce_hp()
-            first = false
+            revive_from_heart_statue()
         else
             local x, y = EntityGetTransform(ctx.my_player.entity)
             for _, ent in ipairs(EntityGetInRadiusWithTag(x, y, 14, "drillable")) do
@@ -607,15 +641,8 @@ function module.on_world_update()
                 if ent_filename == "data/entities/items/pickup/heart_fullhp.xml"
                     or ent_filename == "data/entities/items/pickup/heart_fullhp_temple.xml"
                 then
-                    GameRemoveFlagRun("ew_flag_notplayer_active")
-                    GameRemoveFlagRun("ew_flag_heart_picked_up")
                     EntityKill(ent)
-                    local ent_rev = fake_unpolymorph()
-                    remove_stuff(ent_rev)
-                    polymorph.switch_entity(ent_rev)
-                    spectate.disable_throwing(false, ctx.my_player.entity)
-                    reduce_hp()
-                    first = false
+                    revive_from_heart_statue()
                     break
                 end
             end
@@ -644,7 +671,9 @@ function module.on_world_update()
     if ctx.proxy_opt.no_notplayer and first and notplayer_active then
         GuiStartFrame(gui)
         local w, h = GuiGetScreenDimensions(gui)
-        local note = "Have your friend find your Heart Statue at last point of death, throw at full HP pickup to revive"
+        local note = ctx.proxy_opt.revive_in_hm_gold
+                and "Have your friend bring your Heart Statue to a Holy Mountain (pay gold) or throw at a full HP pickup to revive"
+            or "Have your friend find your Heart Statue at last point of death, throw at full HP pickup to revive"
         local tw, th = GuiGetTextDimensions(gui, note)
         GuiText(gui, w - 2 - tw, h - 1 - th, note)
     end
@@ -687,7 +716,7 @@ function module.on_world_update_host()
         end
         if gameover_primed and not any_player_alive then
             print("Triggering a game over")
-            rpc.trigger_game_over("No players are alive")
+            rpc.trigger_game_over(last_team_death_msg or "No players are alive")
         end
     end
 end
@@ -771,6 +800,11 @@ ctx.cap.health = {
     --inflict_damage = module.inflict_damage,
     do_game_over = function(message)
         rpc.trigger_game_over(message)
+    end,
+    hm_revive = function()
+        if ctx.proxy_opt.no_notplayer and GameHasFlagRun("ew_flag_notplayer_active") then
+            revive_from_heart_statue()
+        end
     end,
     on_poly_death = function()
         local notplayer_active = GameHasFlagRun("ew_flag_notplayer_active")

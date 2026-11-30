@@ -1,20 +1,18 @@
-## Noita Entangled Worlds v1.6.13
+## Noita Entangled Worlds v1.6.14
 
-Co-op gameplay settings UX, shared gold drops, richer pings, run progress, and live diagnostics:
+Holy Mountain gold revive for Heart Statues, toggleable global Tinker with Wands Everywhere, and cause-of-death fixes:
 
-- **Shared gold drops (first pickup wins)**: Optional host setting right under **Share Gold** (off by default). Dropped gold nuggets from enemies and chests appear for all players, but each nugget can only be picked up once — eliminating gold duping on Share Gold (with deferred spawning for out-of-range peers and deterministic same-frame pickup tie-breaking).
-- **Shared global perks checklist + `EXTRA_PERK` global**:
-  - Replaced manual ID typing with a 2-column **Shared global perks** checklist (plus **Share all** / **Ignore all** buttons) synced with the raw CSV box for modded IDs.
-  - Added **Extra Perk in Holy Mountain (`EXTRA_PERK`)** to built-in global perks right alongside `EXTRA_SHOP_ITEM` (uncheck it in the checklist to revert).
-- **Settings presets**: Built-in presets (*Standard Co-op*, *Shared Health*, *Hardcore Permadeath*, *PvP Arena*) plus save/overwrite/delete custom presets in both Host Settings and Lobby Game Settings (preserves current seed and world counter).
-- **Richer player pings**: Pings now show the pinger's nickname and distance in meters (clamped on-screen), with modifier types: `Shift + Ping` for red `[!]` danger and `Ctrl + Ping` for gold `[$]` loot.
-- **Run progress & perk inspector**: Player list now shows each player's current biome and collapsible perk list; lobby panel adds a collapsible **Run Progress** card tracking collected orbs and 12 major/miniboss kills.
-- **Richer Save Slot metadata**: Save slots display seed, orb count, and last-played relative age (including live `save00` stats for the mounted slot).
-- **Diagnostics & World Sync Performance Presets**:
-  - Upgraded the lobby Connection Info tab into a full **Diagnostics** tab (available in both Steam and IP modes) with live chunk updates/sec, inbound world-decode queue & frame time, tracked DES entities/authorities, and an optional 1-line live diagnostics summary in the bottom status bar.
-  - Added **World Sync Performance Presets** (*Smooth*, *Balanced*, *Fast*) adjustable live from Local Settings or Diagnostics without restarting the lobby.
+- **Revive in Holy Mountain for gold (`LocalHealthMode::Alternate`)**:
+  - Optional checkbox under **Local Health (Alternate)** (works with the existing *"Don't let Heart Statue run away"* checkbox).
+  - Carrying a fallen teammate's Heart Statue inside a Holy Mountain shows a live HUD prompt with the gold cost; dropping/throwing it inside a Holy Mountain pays the gold and revives them (after a brief settle delay so throwing it at a **Full HP heart** still revives for free).
+  - Automatic depth-tier + shared team escalation pricing (`100`–`1200` base by Holy Mountain depth × `1.6^team_revives`, persisted in `world_state` and synced to late joiners).
+- **Toggleable global Tinker with Wands Everywhere**: Added a **"Share Tinker with Wands Everywhere globally"** checkbox under Shared global perks — off by default (keeps the original proximity aura), or turn on to share `EDIT_WANDS_EVERYWHERE` globally with all teammates.
+- **Cause of death fixes**:
+  - Ignore `damage <= 0` (heals / 0-damage ticks) and empty strings so they no longer overwrite the real cause of death in Local Health or Shared Health.
+  - Show the translated killer enemy name in Local Health death chat when killed by an enemy.
+  - Properly restore fake-polymorphed players (`notplayer` / `heart_statue`) in `do_game_over` and pass the last team death cause to the Game Over screen instead of always showing `"No players are alive"` or blank.
 
-> **Note:** Because `GameSettings` and `NetMsg` include new fields (`shared_gold_drops`, `PlayerRunStatus`), all players in a lobby should update to `v1.6.13`.
+> **Note:** Because `GameSettings` includes new fields (`revive_in_hm_gold`, `global_twwe`), all players in a lobby should update to `v1.6.14`.
 
 ## Installation
 

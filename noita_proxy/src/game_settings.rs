@@ -260,6 +260,8 @@ pub struct GameSettings {
     pub timed: Option<bool>,
     pub local_health_alternate_dont_run: Option<bool>,
     pub revive_on_drop: Option<bool>,
+    pub revive_in_hm_gold: Option<bool>,
+    pub global_twwe: Option<bool>,
 }
 
 pub struct DefaultSettings {
@@ -297,6 +299,8 @@ pub struct DefaultSettings {
     pub timed: bool,
     pub local_health_alternate_dont_run: bool,
     pub revive_on_drop: bool,
+    pub revive_in_hm_gold: bool,
+    pub global_twwe: bool,
 }
 
 impl Default for DefaultSettings {
@@ -336,6 +340,8 @@ impl Default for DefaultSettings {
             timed: true,
             local_health_alternate_dont_run: false,
             revive_on_drop: false,
+            revive_in_hm_gold: false,
+            global_twwe: false,
         }
     }
 }
@@ -522,6 +528,20 @@ impl GameSettings {
                                         game_settings.revive_on_drop.unwrap_or(def.revive_on_drop);
                                     if ui.checkbox(&mut temp, tr("revive_on_drop")).changed() {
                                         game_settings.revive_on_drop = Some(temp)
+                                    }
+                                }
+                                {
+                                    let mut temp = game_settings
+                                        .revive_in_hm_gold
+                                        .unwrap_or(def.revive_in_hm_gold);
+                                    if ui
+                                        .checkbox(&mut temp, "Revive in Holy Mountain for gold")
+                                        .on_hover_text(
+                                            "Drop a teammate's Heart Statue inside a Holy Mountain to revive them for gold (scales with depth and total team revives). Full HP hearts still revive for free.",
+                                        )
+                                        .changed()
+                                    {
+                                        game_settings.revive_in_hm_gold = Some(temp)
                                     }
                                 }
                             }
@@ -839,6 +859,18 @@ impl GameSettings {
                             }
                         }
                     });
+                {
+                    let mut temp = game_settings.global_twwe.unwrap_or(def.global_twwe);
+                    if ui
+                        .checkbox(&mut temp, "Share Tinker with Wands Everywhere globally")
+                        .on_hover_text(
+                            "Off (default): proximity aura when standing next to a teammate with the perk. On: grants Tinker with Wands Everywhere globally to everyone.",
+                        )
+                        .changed()
+                    {
+                        game_settings.global_twwe = Some(temp);
+                    }
+                }
                 let mut temp = game_settings.disabled_globals.clone().unwrap_or_default();
                 ui.label("Global perks to ignore (raw CSV, supports modded IDs):");
                 if ui

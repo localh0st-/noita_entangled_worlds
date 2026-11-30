@@ -2,6 +2,105 @@ local rpc = net.new_rpc_namespace()
 
 local heart_statue = {}
 
+local HM_BASE_BY_TIER = { 100, 150, 230, 350, 530, 800, 1200 }
+local HM_REVIVE_SETTLE_FRAMES = 25
+
+local hm_gui = nil
+local carried_statues = {}
+local pending_hm_revives = {}
+
+local function is_in_holy_mountain(x, y)
+    if x == nil or y == nil then
+        return false
+    end
+    local biome = BiomeMapGetName(x, y) or ""
+    return string.find(biome, "holymountain", 1, true) ~= nil
+end
+
+local function hm_depth_tier(y)
+    if y < 2200 then
+        return 1
+    elseif y < 4000 then
+        return 2
+    elseif y < 5800 then
+        return 3
+    elseif y < 7600 then
+        return 4
+    elseif y < 9600 then
+        return 5
+    elseif y < 11800 then
+        return 6
+    end
+    return 7
+end
+
+local function get_hm_revive_count()
+    return tonumber(GlobalsGetValue("ew_hm_revive_count", "0")) or 0
+end
+
+local function calc_hm_revive_cost(y)
+    local base = HM_BASE_BY_TIER[hm_depth_tier(y)]
+    local count = math.min(get_hm_revive_count(), 12)
+    return math.max(10, math.floor((base * (1.6 ^ count)) / 10 + 0.5) * 10)
+end
+
+local function has_nearby_fullhp_heart(x, y)
+    for _, ent in ipairs(EntityGetInRadiusWithTag(x, y, 18, "drillable") or {}) do
+        local fname = EntityGetFilename(ent)
+        if fname == "data/entities/items/pickup/heart_fullhp.xml"
+            or fname == "data/entities/items/pickup/heart_fullhp_temple.xml"
+        then
+            return true
+        end
+    end
+    return false
+end
+
+local function schedule_hm_revive(peer_id)
+    if not ctx.proxy_opt.revive_in_hm_gold or ctx.proxy_opt.revive_on_drop then
+        return
+    end
+    if peer_id == nil or peer_id == ctx.my_player.peer_id then
+        return
+    end
+    pending_hm_revives[peer_id] = GameGetFrameNum() + HM_REVIVE_SETTLE_FRAMES
+end
+
+rpc.opts_everywhere()
+rpc.opts_reliable()
+function rpc.set_hm_revive_count(new_count)
+    if new_count == nil then
+        return
+    end
+    local cur = get_hm_revive_count()
+    if new_count > cur then
+        GlobalsSetValue("ew_hm_revive_count", tostring(new_count))
+    end
+end
+
+rpc.opts_everywhere()
+rpc.opts_reliable()
+function rpc.hm_gold_revive(target_peer_id, cost)
+    local target = ctx.players[target_peer_id]
+    local carrier = ctx.rpc_player_data
+    if target ~= nil and carrier ~= nil then
+        GamePrint(carrier.name .. " revived " .. target.name .. " for " .. tostring(cost) .. " gold")
+    end
+    GameTriggerMusicCue("item")
+    if target_peer_id == ctx.my_player.peer_id and ctx.cap.health ~= nil and ctx.cap.health.hm_revive ~= nil then
+        ctx.cap.health.hm_revive()
+    end
+end
+
+function heart_statue.on_should_send_updates()
+    if ctx.is_host then
+        local count = get_hm_revive_count()
+        if count > 0 then
+            rpc.set_hm_revive_count(count)
+        end
+    end
+end
+
 -- Manually remove item from the inventory
 local function enable_in_world(item)
     EntitySetComponentsWithTagEnabled(item, "enabled_in_hand", false)
@@ -160,6 +259,7 @@ util.add_cross_call("ew_heart_statue_throw", function(item)
         { px = px, py = py, pr = pr, pvx = pvx, pvy = pvy, pvr = pvr }
     )
     rpc.add_player_cape_for_fun(peer_id)
+    schedule_hm_revive(peer_id)
 end)
 
 util.add_cross_call("ew_heart_statue_pickup", function(item)
@@ -379,9 +479,114 @@ local function run_away_from_player(data, entity_id)
     data.last_y = y
 end
 
+local function update_hm_gold_revive(entity_id)
+    if not ctx.proxy_opt.revive_in_hm_gold or ctx.proxy_opt.revive_on_drop then
+        return
+    end
+    local frame = GameGetFrameNum()
+
+    for peer_id, due_frame in pairs(pending_hm_revives) do
+        if frame >= due_frame then
+            pending_hm_revives[peer_id] = nil
+            local target = ctx.players[peer_id]
+            local target_ent = target and target.entity
+            if
+                target_ent ~= nil
+                and EntityGetIsAlive(target_ent)
+                and EntityHasTag(target_ent, "heart_statue")
+                and EntityGetRootEntity(target_ent) == target_ent
+            then
+                local tx, ty = EntityGetTransform(target_ent)
+                if is_in_holy_mountain(tx, ty) and not has_nearby_fullhp_heart(tx, ty) then
+                    local cost = calc_hm_revive_cost(ty)
+                    local wallet = EntityGetFirstComponentIncludingDisabled(entity_id, "WalletComponent")
+                    local money = wallet ~= nil and (ComponentGetValue2(wallet, "money") or 0) or 0
+                    if wallet ~= nil and money >= cost then
+                        ComponentSetValue2(wallet, "money", money - cost)
+                        rpc.set_hm_revive_count(get_hm_revive_count() + 1)
+                        rpc.hm_gold_revive(peer_id, cost)
+                    else
+                        GamePrint(
+                            "Need "
+                                .. tostring(cost)
+                                .. " gold to revive "
+                                .. target.name
+                                .. " (have "
+                                .. tostring(money)
+                                .. ")"
+                        )
+                    end
+                end
+            end
+        end
+    end
+
+    local inv
+    for _, child in ipairs(EntityGetAllChildren(entity_id) or {}) do
+        if EntityGetName(child) == "inventory_quick" then
+            inv = child
+            break
+        end
+    end
+
+    local now_carried = {}
+    local first_carried_peer = nil
+    if inv ~= nil then
+        for _, child in ipairs(EntityGetAllChildren(inv) or {}) do
+            if EntityHasTag(child, "heart_statue") then
+                local pdata = player_fns.get_player_data_by_local_entity_id(child)
+                if pdata ~= nil and pdata.peer_id ~= ctx.my_player.peer_id then
+                    now_carried[pdata.peer_id] = true
+                    if first_carried_peer == nil then
+                        first_carried_peer = pdata
+                    end
+                end
+            end
+        end
+    end
+
+    for peer_id, _ in pairs(carried_statues) do
+        if not now_carried[peer_id] and pending_hm_revives[peer_id] == nil then
+            schedule_hm_revive(peer_id)
+        end
+    end
+    carried_statues = now_carried
+
+    if first_carried_peer ~= nil then
+        local px, py = EntityGetTransform(entity_id)
+        if is_in_holy_mountain(px, py) then
+            if hm_gui == nil then
+                hm_gui = GuiCreate()
+            end
+            GuiStartFrame(hm_gui)
+            local cost = calc_hm_revive_cost(py)
+            local wallet = EntityGetFirstComponentIncludingDisabled(entity_id, "WalletComponent")
+            local money = wallet ~= nil and (ComponentGetValue2(wallet, "money") or 0) or 0
+            local text
+            if money >= cost then
+                GuiColorSetForNextWidget(hm_gui, 0.55, 1.0, 0.55, 1.0)
+                text = "Drop " .. first_carried_peer.name .. "'s Heart Statue to revive (" .. tostring(cost) .. " gold)"
+            else
+                GuiColorSetForNextWidget(hm_gui, 1.0, 0.78, 0.35, 1.0)
+                text = "Need "
+                    .. tostring(cost)
+                    .. " gold to revive "
+                    .. first_carried_peer.name
+                    .. " (have "
+                    .. tostring(money)
+                    .. ")"
+            end
+            local w, h = GuiGetScreenDimensions(hm_gui)
+            local tw, th = GuiGetTextDimensions(hm_gui, text)
+            GuiText(hm_gui, w - 4 - tw, h - 14 - th, text)
+        end
+    end
+end
+
 function heart_statue.on_world_update()
     local entity_id = ctx.my_player.entity
     if not EntityHasTag(entity_id, "heart_statue") then
+        update_hm_gold_revive(entity_id)
         return
     end
 

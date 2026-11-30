@@ -280,6 +280,9 @@ function perk_fns.on_world_update()
                 end
             end
         end
+        if ctx.proxy_opt.global_twwe then
+            global_perks.EDIT_WANDS_EVERYWHERE = true
+        end
         for _, perk in ipairs(string_split(ctx.proxy_opt.disabled_globals, ",")) do
             perk = string.upper(string.match(perk, "^%s*(.-)%s*$"))
             if perk ~= "" then
