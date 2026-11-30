@@ -24,6 +24,12 @@ pub const KNOWN_GLOBAL_PERKS: &[(&str, &str)] = &[
     ("GLOBAL_GORE", "More Blood (Global Gore)"),
 ];
 
+const HM_GOLD_REVIVE_HINT: &str =
+    "Drop a teammate's Heart Statue inside a Holy Mountain to revive them for gold (scales with depth and total team revives). Full HP hearts still revive for free.";
+
+const GLOBAL_TWWE_HINT: &str =
+    "Off (default): proximity aura when standing next to a teammate with the perk. On: grants Tinker with Wands Everywhere globally to everyone.";
+
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorldSyncPerfPreset {
     Smooth,
@@ -535,10 +541,8 @@ impl GameSettings {
                                         .revive_in_hm_gold
                                         .unwrap_or(def.revive_in_hm_gold);
                                     if ui
-                                        .checkbox(&mut temp, "Revive in Holy Mountain for gold")
-                                        .on_hover_text(
-                                            "Drop a teammate's Heart Statue inside a Holy Mountain to revive them for gold (scales with depth and total team revives). Full HP hearts still revive for free.",
-                                        )
+                                        .checkbox(&mut temp, "Revive in Holy Mountain (gold)")
+                                        .on_hover_text(HM_GOLD_REVIVE_HINT)
                                         .changed()
                                     {
                                         game_settings.revive_in_hm_gold = Some(temp)
@@ -862,13 +866,8 @@ impl GameSettings {
                 {
                     let mut temp = game_settings.global_twwe.unwrap_or(def.global_twwe);
                     if ui
-                        .checkbox(
-                            &mut temp,
-                            "Share Tinker with Wands Everywhere globally",
-                        )
-                        .on_hover_text(
-                            "Off (default): proximity aura when standing next to a teammate with the perk. On: grants Tinker with Wands Everywhere globally to everyone.",
-                        )
+                        .checkbox(&mut temp, "Share Tinker with Wands globally")
+                        .on_hover_text(GLOBAL_TWWE_HINT)
                         .changed()
                     {
                         game_settings.global_twwe = Some(temp);

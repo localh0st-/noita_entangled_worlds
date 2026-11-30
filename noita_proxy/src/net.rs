@@ -1285,7 +1285,8 @@ impl NetManager {
         state.try_ws_write_option("perk_ban_list", perk_ban_list.as_str());
         state.try_ws_write_option("spell_ban_list", spell_ban_list.as_str());
         state.try_ws_write_option("disabled_globals", disabled_globals.as_str());
-        state.try_ws_write_option("global_twwe", settings.global_twwe.unwrap_or(def.global_twwe));
+        let global_twwe = settings.global_twwe.unwrap_or(def.global_twwe);
+        state.try_ws_write_option("global_twwe", global_twwe);
         let perf_preset =
             WorldSyncPerfPreset::from_u8(self.world_sync_preset.load(Ordering::Relaxed));
         state.try_ws_write_option(
