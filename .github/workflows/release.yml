@@ -74,40 +74,6 @@ jobs:
           name: noita_proxy-linux.zip
           path: target/noita_proxy-linux.zip
 
-  build-proxy-macos:
-    name: Build proxy for macos (${{ matrix.architecture }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        include:
-          - os: macos-latest
-            architecture: arm64
-            zip_name: noita_proxy-macos-arm64.zip
-          - os: macos-15-intel
-            architecture: intel
-            zip_name: noita_proxy-macos-intel.zip
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: noita_proxy -> target
-
-      - name: Build Macos proxy release
-        run: export CMAKE_POLICY_VERSION_MINIMUM=3.5 && cargo build --release
-        working-directory: ./noita_proxy
-
-      - name: Create archives
-        run: python scripts/ci_make_archives.py macos
-
-      - name: Rename archive
-        run: mv target/noita_proxy-macos.zip target/${{ matrix.zip_name }}
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.zip_name }}
-          path: target/${{ matrix.zip_name }}
-
   build-proxy-windows:
     name: Build proxy for windows
     runs-on: windows-2022
@@ -136,7 +102,7 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
-    needs: [build-mod, build-proxy-linux, build-proxy-windows, build-proxy-macos]
+    needs: [build-mod, build-proxy-linux, build-proxy-windows]
 
     steps:
       - uses: actions/checkout@v7

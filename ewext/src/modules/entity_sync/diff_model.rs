@@ -1431,6 +1431,9 @@ impl LocalDiffModel {
                 .wrap_err("Failed to update local entity")
             {
                 Err(error) => {
+                    if let Ok(ent) = self.tracker.entity_by_lid(lid) {
+                        entity_manager.remove_ent(&ent);
+                    }
                     print_error(error)?;
                     self.tracker.untrack_entity(ctx, *gid, lid, None)?;
                 }
@@ -2363,12 +2366,16 @@ impl RemoteDiffModel {
                         // with `inner`: one entity with a stale damage model must
                         // not cost the peers behind it their whole frame.
                         if let Err(s) = Self::apply_pending_hp(entity_info, &handle) {
+                            handle.forget();
                             print_error(s)?
                         }
                     } else {
                         match self.inner(ctx, entity_info, lid, &mut handle, sprite_animations) {
                             Ok(Some(lid)) => to_remove.push(lid),
-                            Err(s) => print_error(s)?,
+                            Err(s) => {
+                                handle.forget();
+                                print_error(s)?
+                            }
                             _ => {}
                         }
                     }

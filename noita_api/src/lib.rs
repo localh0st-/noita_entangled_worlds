@@ -600,6 +600,9 @@ impl PhysicsBodyID {
         vy: f64,
         av: f64,
     ) -> eyre::Result<()> {
+        if self.0 < 0 || self.0 == i32::MAX {
+            return Ok(());
+        }
         raw::physics_body_id_set_transform(self, x, y, r, vx, vy, av)
     }
     pub fn get_transform(self) -> eyre::Result<Option<PhysData>> {
@@ -858,6 +861,9 @@ pub mod raw {
     }
 
     pub fn physics_body_id_get_transform(body: PhysicsBodyID) -> eyre::Result<Option<PhysData>> {
+        if body.0 < 0 || body.0 == i32::MAX {
+            return Ok(None);
+        }
         let lua = LuaState::current()?;
         lua.get_global(c"PhysicsBodyIDGetTransform");
         lua.push_integer(body.0 as isize);
@@ -1499,10 +1505,21 @@ impl EntityHandle<'_> {
         if self.manager.current_data.phys_init {
             return Ok(true);
         }
+        let mut stale = false;
         for phys_c in self.iter_mut_all_components_of_type::<PhysicsBody2Component>() {
-            if !PhysicsBody2Component::from(phys_c.id).m_initialized()? {
-                return Ok(false);
+            match PhysicsBody2Component::from(phys_c.id).m_initialized() {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(_) => {
+                    stale = true;
+                    break;
+                }
             }
+        }
+        if stale {
+            let ent = self.entity();
+            self.manager.clear_current();
+            return ent.check_all_phys_init();
         }
         self.manager.current_data.phys_init = true;
         Ok(true)
