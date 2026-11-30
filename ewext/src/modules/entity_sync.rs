@@ -624,10 +624,7 @@ impl Module for EntitySync {
                     let is_phys = diff_model::has_physics_body(&handle);
                     if is_item || is_phys {
                         let (ix, iy) = entity.position()?;
-                        if !is_item
-                            && is_phys
-                            && handle.has_tag(const { CachedTag::from_tag("ew_synced") })
-                        {
+                        if !is_item && is_phys && entity.has_tag("ew_synced") {
                             let fname = entity.filename()?;
                             if !fname.is_empty()
                                 && self.remote_models.values().any(|r| {
