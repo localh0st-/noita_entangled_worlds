@@ -267,6 +267,7 @@ pub struct GameSettings {
     pub local_health_alternate_dont_run: Option<bool>,
     pub revive_on_drop: Option<bool>,
     pub revive_in_hm_gold: Option<bool>,
+    pub revive_in_hm_hp_pct: Option<u32>,
     pub global_twwe: Option<bool>,
 }
 
@@ -306,6 +307,7 @@ pub struct DefaultSettings {
     pub local_health_alternate_dont_run: bool,
     pub revive_on_drop: bool,
     pub revive_in_hm_gold: bool,
+    pub revive_in_hm_hp_pct: u32,
     pub global_twwe: bool,
 }
 
@@ -347,6 +349,7 @@ impl Default for DefaultSettings {
             local_health_alternate_dont_run: false,
             revive_on_drop: false,
             revive_in_hm_gold: false,
+            revive_in_hm_hp_pct: 25,
             global_twwe: false,
         }
     }
@@ -546,6 +549,15 @@ impl GameSettings {
                                         .changed()
                                     {
                                         game_settings.revive_in_hm_gold = Some(temp)
+                                    }
+                                    if temp {
+                                        ui.label("Gold revive HP %");
+                                        let mut pct = game_settings
+                                            .revive_in_hm_hp_pct
+                                            .unwrap_or(def.revive_in_hm_hp_pct);
+                                        if ui.add(Slider::new(&mut pct, 1..=100)).changed() {
+                                            game_settings.revive_in_hm_hp_pct = Some(pct);
+                                        }
                                     }
                                 }
                             }

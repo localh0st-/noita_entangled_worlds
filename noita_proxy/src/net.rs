@@ -1222,6 +1222,10 @@ impl NetManager {
                         "revive_in_hm_gold",
                         settings.revive_in_hm_gold.unwrap_or(def.revive_in_hm_gold),
                     );
+                    let hm_hp = settings
+                        .revive_in_hm_hp_pct
+                        .unwrap_or(def.revive_in_hm_hp_pct);
+                    state.try_ws_write_option("revive_in_hm_hp_pct", hm_hp);
                 }
                 LocalHealthMode::PvP => {
                     state.try_ws_write_option("pvp", true);

@@ -1,18 +1,11 @@
-## Noita Entangled Worlds v1.6.14
+## Noita Entangled Worlds v1.6.15
 
-Holy Mountain gold revive for Heart Statues, toggleable global Tinker with Wands Everywhere, and cause-of-death fixes:
+Configurable HP percentage on Holy Mountain gold revives:
 
-- **Revive in Holy Mountain for gold (`LocalHealthMode::Alternate`)**:
-  - Optional checkbox under **Local Health (Alternate)** (works with the existing *"Don't let Heart Statue run away"* checkbox).
-  - Carrying a fallen teammate's Heart Statue inside a Holy Mountain shows a live HUD prompt with the gold cost; dropping/throwing it inside a Holy Mountain pays the gold and revives them (after a brief settle delay so throwing it at a **Full HP heart** still revives for free).
-  - Automatic depth-tier + shared team escalation pricing (`100`–`1200` base by Holy Mountain depth × `1.6^team_revives`, persisted in `world_state` and synced to late joiners).
-- **Toggleable global Tinker with Wands Everywhere**: Added a **"Share Tinker with Wands Everywhere globally"** checkbox under Shared global perks — off by default (keeps the original proximity aura), or turn on to share `EDIT_WANDS_EVERYWHERE` globally with all teammates.
-- **Cause of death fixes**:
-  - Ignore `damage <= 0` (heals / 0-damage ticks) and empty strings so they no longer overwrite the real cause of death in Local Health or Shared Health.
-  - Show the translated killer enemy name in Local Health death chat when killed by an enemy.
-  - Properly restore fake-polymorphed players (`notplayer` / `heart_statue`) in `do_game_over` and pass the last team death cause to the Game Over screen instead of always showing `"No players are alive"` or blank.
+- **Configurable Gold revive HP %**: Added a **Gold revive HP %** slider (`1%`–`100%`, default **25%**) right under **Revive in Holy Mountain (gold)** in **Local Health (Alternate)**. Paying gold revives the fallen teammate at the configured percentage of post-penalty max HP (minimum 10 HP), while throwing the Heart Statue at a **Full HP heart** still revives for free at 75% HP.
+- Includes all `v1.6.14` features (Holy Mountain gold revive for Heart Statues with depth + shared team escalation, toggleable global Tinker with Wands Everywhere, and cause-of-death fixes).
 
-> **Note:** Because `GameSettings` includes new fields (`revive_in_hm_gold`, `global_twwe`), all players in a lobby should update to `v1.6.14`.
+> **Note:** Because `GameSettings` includes the new `revive_in_hm_hp_pct` field, all players in a lobby should update to `v1.6.15`.
 
 ## Installation
 

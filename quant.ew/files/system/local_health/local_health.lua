@@ -804,6 +804,13 @@ ctx.cap.health = {
     hm_revive = function()
         if ctx.proxy_opt.no_notplayer and GameHasFlagRun("ew_flag_notplayer_active") then
             revive_from_heart_statue()
+            local pct = tonumber(ctx.proxy_opt.revive_in_hm_hp_pct) or 25
+            pct = math.max(1, math.min(100, pct))
+            local _, max_hp = util.get_ent_health(ctx.my_player.entity)
+            if max_hp ~= nil and max_hp > 0 then
+                local target_hp = math.max(max_hp * (pct / 100), math.min(2 / 5, max_hp))
+                util.set_ent_health(ctx.my_player.entity, { target_hp, max_hp })
+            end
         end
     end,
     on_poly_death = function()
