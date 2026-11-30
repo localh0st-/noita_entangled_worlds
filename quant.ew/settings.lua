@@ -263,6 +263,13 @@ local function build_settings()
                     value_default = false,
                     scope = MOD_SETTING_SCOPE_RUNTIME,
                 },
+                {
+                    id = "teammate_hud",
+                    ui_name = "teammate status hud",
+                    ui_description = "shows a compact bottom-left list of teammates' HP, statue/dead status, and distance",
+                    value_default = true,
+                    scope = MOD_SETTING_SCOPE_RUNTIME,
+                },
             },
         },
         {

@@ -149,6 +149,7 @@ local function load_modules()
     ctx.load_system("meat")
     ctx.load_system("boss_damage")
     ctx.load_system("player_backup")
+    ctx.load_system("teammate_hud")
     if ctx.proxy_opt.shared_gold_drops then
         ctx.load_system("gold_sync")
     end

@@ -337,6 +337,10 @@ impl SaveSlotManager {
         if noita_dir.exists() {
             fs::remove_dir_all(&noita_dir)?;
         }
+        let backup_file = self.slot_dir(slot_id).join("player_backup.dat");
+        if backup_file.exists() {
+            let _ = fs::remove_file(&backup_file);
+        }
         Ok(())
     }
 

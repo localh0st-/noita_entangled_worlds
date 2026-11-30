@@ -8,9 +8,53 @@ local AUTOSAVE_INTERVAL_FRAMES = 60 * 20
 local MIN_SAVE_GAP_FRAMES = 60 * 5
 
 local restore_checked = false
+local late_join_checked = false
+local restored_on_start = false
 local autosave_seq = 0
 local last_save_frame = 0
 local last_perk_sig = ""
+
+local function is_in_holy_mountain(x, y)
+    if x == nil or y == nil then
+        return false
+    end
+    local biome = BiomeMapGetName(x, y) or ""
+    return string.find(biome, "holymountain", 1, true) ~= nil
+end
+
+local function warp_local_to_peer(peer_id, reason_prefix)
+    if not ctx.proxy_opt.allow_hm_warp or ctx.run_ended then
+        return false
+    end
+    local ent = ctx.my_player and ctx.my_player.entity
+    if ent == nil or not EntityGetIsAlive(ent) then
+        return false
+    end
+    if EntityHasTag(ent, "ew_notplayer") or EntityHasTag(ent, "heart_statue") then
+        return false
+    end
+    local target = ctx.players[peer_id]
+    if target == nil or target.entity == nil or not EntityGetIsAlive(target.entity) then
+        GamePrint("Cannot warp: teammate not found")
+        return false
+    end
+    if EntityHasTag(target.entity, "ew_notplayer") or EntityHasTag(target.entity, "heart_statue") then
+        GamePrint("Cannot warp: teammate is not alive")
+        return false
+    end
+    local tx, ty = EntityGetTransform(target.entity)
+    if not is_in_holy_mountain(tx, ty) then
+        GamePrint("Cannot warp: " .. target.name .. " is not in a Holy Mountain")
+        return false
+    end
+    EntitySetTransform(ent, tx, ty - 4)
+    local eff = GetGameEffectLoadTo(ent, "PROTECTION_ALL", true)
+    if eff ~= nil then
+        ComponentSetValue2(eff, "frames", 120)
+    end
+    GamePrint((reason_prefix or "Warped to ") .. target.name .. " in Holy Mountain")
+    return true
+end
 
 local function current_seed_str()
     return tostring(StatsGetValue("world_seed") or "")
@@ -38,15 +82,11 @@ local function clear_local_inventory(ent)
     end
 end
 
-local function try_restore_backup()
+local function restore_from_raw(raw, force)
     local ent = ctx.my_player and ctx.my_player.entity
     if ent == nil or not EntityGetIsAlive(ent) then
         return false
     end
-    restore_checked = true
-    autosave_seq = tonumber(GlobalsGetValue("ew_autosave_seq", "0")) or 0
-
-    local raw = ctx.proxy_opt.player_backup
     if raw == nil or raw == "" then
         return false
     end
@@ -62,13 +102,16 @@ local function try_restore_backup()
     end
 
     if snap.seed ~= current_seed_str() or snap.world_num ~= ctx.proxy_opt.world_num then
+        if force then
+            GamePrint("Crash backup belongs to a different seed/world")
+        end
         return false
     end
-    if type(snap.seq) ~= "number" or snap.seq <= autosave_seq then
+    if not force and (type(snap.seq) ~= "number" or snap.seq <= autosave_seq) then
         return false
     end
 
-    autosave_seq = snap.seq
+    autosave_seq = math.max(autosave_seq, tonumber(snap.seq) or 0)
     GlobalsSetValue("ew_autosave_seq", tostring(autosave_seq))
 
     if snap.x ~= nil and snap.y ~= nil then
@@ -120,6 +163,28 @@ local function try_restore_backup()
 
     GamePrint("Recovered character from autosave (#" .. tostring(snap.seq) .. ")")
     return true
+end
+
+local function try_restore_backup()
+    local ent = ctx.my_player and ctx.my_player.entity
+    if ent == nil or not EntityGetIsAlive(ent) then
+        return false
+    end
+    restore_checked = true
+    autosave_seq = tonumber(GlobalsGetValue("ew_autosave_seq", "0")) or 0
+    local restored = restore_from_raw(ctx.proxy_opt.player_backup, false)
+    if restored then
+        restored_on_start = true
+    end
+    return restored
+end
+
+net.net_handling.proxy.force_restore_backup = function(_, value)
+    restore_from_raw(value, true)
+end
+
+net.net_handling.proxy.warp_to_peer = function(_, peer_id)
+    warp_local_to_peer(peer_id, "Warped to ")
 end
 
 local function write_backup(frame)
@@ -184,6 +249,38 @@ function module.on_world_update()
     end
     if ctx.run_ended then
         return
+    end
+    if not late_join_checked and frame >= 90 and frame % 30 == 0 then
+        if not ctx.proxy_opt.allow_hm_warp or restored_on_start or autosave_seq ~= 0 then
+            late_join_checked = true
+        else
+            local ent = ctx.my_player and ctx.my_player.entity
+            if ent ~= nil and EntityGetIsAlive(ent) then
+                local _, my = EntityGetTransform(ent)
+                if my ~= nil and my >= 100 then
+                    late_join_checked = true
+                elseif my ~= nil then
+                    local saw_remote = false
+                    for peer_id, data in pairs(ctx.players) do
+                        if peer_id ~= ctx.my_id and data.entity ~= nil and EntityGetIsAlive(data.entity) then
+                            saw_remote = true
+                            local tx, ty = EntityGetTransform(data.entity)
+                            if ty ~= nil and ty > 800 and is_in_holy_mountain(tx, ty) then
+                                if warp_local_to_peer(peer_id, "Late-join warped to ") then
+                                    late_join_checked = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                    if saw_remote or frame >= 360 then
+                        late_join_checked = true
+                    end
+                end
+            elseif frame >= 360 then
+                late_join_checked = true
+            end
+        end
     end
     local ent = ctx.my_player and ctx.my_player.entity
     if ctx.proxy_opt.perma_death and ent ~= nil and EntityHasTag(ent, "ew_notplayer") then

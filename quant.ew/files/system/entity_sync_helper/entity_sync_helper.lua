@@ -165,6 +165,8 @@ util.add_cross_call("ew_thrown", function(thrown_item)
     end
 end)
 
+local rpc = net.new_rpc_namespace()
+
 local BOSS_FILES = {
     ["data/entities/animals/boss_alchemist/boss_alchemist.xml"] = "alchemist",
     ["data/entities/animals/boss_dragon.xml"] = "dragon",
@@ -179,6 +181,27 @@ local BOSS_FILES = {
     ["data/entities/animals/boss_centipede/boss_centipede.xml"] = "kolmi",
 }
 
+local BOSS_NAMES = {
+    alchemist = "Alchemist",
+    dragon = "Dragon",
+    pit = "Squidward",
+    limbs = "Pyramid Boss",
+    wizard = "Master of Masters",
+    ghost = "The Forgotten",
+    gate = "Gate Guardian",
+    meat = "Meat Boss",
+    robot = "Mecha-Kolmi",
+    fish = "Leviathan",
+    deer = "Deer Boss",
+    kolmi = "Kolmisilma",
+}
+
+rpc.opts_everywhere()
+rpc.opts_reliable()
+function rpc.boss_defeated(name)
+    GamePrint("Boss defeated: " .. tostring(name) .. "!")
+end
+
 util.add_cross_call("ew_death_notify", function(entity, wait_on_kill, x, y, file, responsible)
     if file ~= nil then
         local boss_id = BOSS_FILES[file]
@@ -186,7 +209,11 @@ util.add_cross_call("ew_death_notify", function(entity, wait_on_kill, x, y, file
             boss_id = "gate"
         end
         if boss_id ~= nil then
-            GameAddFlagRun("ew_boss_killed_" .. boss_id)
+            local flag = "ew_boss_killed_" .. boss_id
+            if not GameHasFlagRun(flag) then
+                GameAddFlagRun(flag)
+                rpc.boss_defeated(BOSS_NAMES[boss_id] or boss_id)
+            end
         end
     end
     table.insert(dead, { entity, wait_on_kill, x, y, file, responsible })

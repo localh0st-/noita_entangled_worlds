@@ -1,16 +1,19 @@
-## Noita Entangled Worlds v1.6.16
+## Noita Entangled Worlds v1.6.17
 
-Rapid/powerful wand lag fixes and incremental crash-recovery autosave:
+Teammate HUD, optional Holy Mountain warp, per-slot crash-backup recovery UI, duplicate prop fixes, and team event toasts:
 
-- **Incremental crash-recovery autosave (host & clients)**:
-  - Periodically snapshots your local wands, spells, items, perks, HP, gold, and position to `player_backup.dat` (every 20 seconds, and within 5 seconds of perk pickups) using atomic file writes.
-  - If Noita crashes mid-run and loses or rolls back your local `save00`, relaunching into the same run (`world_seed` + `world_num`) automatically recovers your gear, perks, HP, gold, and position. Clean Save & Quit resumes normally without overwriting Noita's save; cleared automatically on End Run, world reset, and Permadeath death.
-- **Powerful / rapid-fire wand lag fixes**:
-  - Cached static `config_explosion` fields once per projectile in `explosion_cuts.lua` instead of re-reading 7 fields every frame.
-  - Deduplicated and budgeted `CellEaterComponent` (`cut_through_world_line` / `cut_through_world_circle`) and `MagicConvertMaterialComponent` cuts to 16/frame so Matter Eater, Black Hole, and Ground to Sand spam can no longer stall the host proxy.
-  - Merged duplicate `LuaComponent` scans in `OnProjectileFired` and capped per-frame `ewext.sync_projectile` bursts to 16/frame so Divide-By/multicast wands don't flood DES.
-  - Added an optional in-game mod setting (**misc → reduce teammate wand particles**, off by default) to disable particles and lights on remote teammates' projectiles during heavy wand spam.
-- Includes all `v1.6.15` features (Holy Mountain gold revive with configurable HP %, toggleable global Tinker with Wands Everywhere, and cause-of-death fixes).
+- **In-game Teammate Status HUD**:
+  - Compact bottom-left overlay showing each teammate's color-coded HP, `[STATUE]` / `[DEAD]` / `[DC]` status, and distance in meters.
+  - Toggleable at runtime via in-game mod settings (**misc → teammate status hud**, on by default).
+- **Optional Holy Mountain Warp (late join & catch-up)**:
+  - New host setting (**Allow Holy Mountain warp (late join)**, off by default).
+  - Adds a **Warp** button next to living teammates inside a Holy Mountain in the proxy player list (works across all Noita languages), plus automatic warp for fresh late joiners spawning at the surface while a teammate is deeper inside a Holy Mountain, with 2 seconds of `PROTECTION_ALL` on arrival.
+- **Per-Save-Slot Crash Backups & Recovery UI**:
+  - Shows **Crash backup: \<age\>** and a manual **Restore Backup** button in the Lobby tab; resetting a save slot also clears that slot's `player_backup.dat`.
+- **Hiisi Base Duplicate Props Fix & Team Event Toasts**:
+  - Kills orphaned chunk-reloaded `ew_des` ghost props and spatially deduplicates newly spawned `ew_synced` physics props (e.g. Hiisi Base beds/props) spawned on top of already-tracked remote props.
+  - Broadcasts reliable team-wide in-game notifications when a boss is defeated (`Boss defeated: <Name>!`) or a teammate angers the gods in a Holy Mountain (`<Name> angered the gods!`).
+- Includes all `v1.6.16` features (powerful/rapid-fire wand lag fixes and incremental crash-recovery autosave).
 
 ## Installation
 

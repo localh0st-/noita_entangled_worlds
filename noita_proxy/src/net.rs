@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fs::{File, create_dir, remove_dir_all};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::{
@@ -268,6 +268,9 @@ pub struct NetManager {
     pub diagnostics: Mutex<SyncDiagnostics>,
     pub world_sync_preset: AtomicU8,
     pub world_sync_preset_dirty: AtomicBool,
+    pub last_backup_secs: AtomicU64,
+    restore_backup_requested: AtomicBool,
+    pending_warp_peer: Mutex<Option<OmniPeerId>>,
     pub reset_map: AtomicBool,
     colors: Mutex<FxHashMap<u16, u32>>,
 }
@@ -279,7 +282,16 @@ impl NetManager {
         self.world_sync_preset_dirty.store(true, Ordering::Relaxed);
     }
 
+    pub fn request_restore_backup(&self) {
+        self.restore_backup_requested.store(true, Ordering::Relaxed);
+    }
+
+    pub fn request_warp_to_peer(&self, peer: OmniPeerId) {
+        *self.pending_warp_peer.lock().unwrap() = Some(peer);
+    }
+
     pub fn new(peer: omni::PeerVariant, init: NetManagerInit, audio: AudioSettings) -> Arc<Self> {
+        let initial_backup_secs = init.save_state.player_backup_mtime_secs().unwrap_or(0);
         Self {
             peer,
             pending_settings: Mutex::new(GameSettings::default()),
@@ -319,6 +331,9 @@ impl NetManager {
             diagnostics: Default::default(),
             world_sync_preset: AtomicU8::new(WorldSyncPerfPreset::Balanced.as_u8()),
             world_sync_preset_dirty: AtomicBool::new(false),
+            last_backup_secs: AtomicU64::new(initial_backup_secs),
+            restore_backup_requested: AtomicBool::new(false),
+            pending_warp_peer: Mutex::new(None),
             reset_map: AtomicBool::new(false),
             no_chunkmap_to_players: AtomicBool::new(true),
             no_chunkmap: AtomicBool::new(true),
@@ -625,6 +640,14 @@ impl NetManager {
                 state.try_ws_write_option("world_sync_hot_cap", preset.hot_chunk_cap());
                 state.try_ws_write_option("world_sync_interval", preset.world_sync_interval());
             }
+            if self.restore_backup_requested.swap(false, Ordering::Relaxed)
+                && let Some(backup) = self.init_settings.save_state.load_player_backup()
+            {
+                state.try_ms_write(&ws_encode_proxy("force_restore_backup", backup));
+            }
+            if let Some(peer) = self.pending_warp_peer.lock().unwrap().take() {
+                state.try_ms_write(&ws_encode_proxy("warp_to_peer", peer.as_hex()));
+            }
 
             let flush_interval_ms =
                 WorldSyncPerfPreset::from_u8(self.world_sync_preset.load(Ordering::Relaxed))
@@ -922,6 +945,7 @@ impl NetManager {
                 state.try_ms_write(&ws_encode_proxy("end_run", self.peer.my_id().to_string()));
                 self.player_run_status.lock().unwrap().clear();
                 self.init_settings.save_state.clear_player_backup();
+                self.last_backup_secs.store(0, Ordering::Relaxed);
                 self.run_ended_signal.store(true, Ordering::Relaxed);
             }
             NetMsg::PlayerRunStatus(status) => {
@@ -1156,6 +1180,8 @@ impl NetManager {
             "home_on_players",
             settings.home_on_players.unwrap_or(def.home_on_players),
         );
+        let allow_hm_warp = settings.allow_hm_warp.unwrap_or(def.allow_hm_warp);
+        state.try_ws_write_option("allow_hm_warp", allow_hm_warp);
         state.try_ws_write_option("debug", settings.debug_mode.unwrap_or(def.debug_mode));
         if self.is_host() {
             self.duplicate.store(
@@ -1702,11 +1728,13 @@ impl NetManager {
                             .collect()
                     })
                     .unwrap_or_default();
+                let in_hm = msg.next().is_some_and(|s| s == "1");
                 let status = PlayerRunStatus {
                     biome,
                     orbs,
                     bosses,
                     perks,
+                    in_hm,
                 };
                 let my_id = self.peer.my_id();
                 let changed = {
@@ -1739,10 +1767,17 @@ impl NetManager {
                     self.init_settings
                         .save_state
                         .save_player_backup(payload.as_bytes());
+                    let mtime = self
+                        .init_settings
+                        .save_state
+                        .player_backup_mtime_secs()
+                        .unwrap_or(0);
+                    self.last_backup_secs.store(mtime, Ordering::Relaxed);
                 }
             }
             Some("clear_player_backup") => {
                 self.init_settings.save_state.clear_player_backup();
+                self.last_backup_secs.store(0, Ordering::Relaxed);
             }
             Some("flush") => self.peer.flush(),
             key => {
@@ -1776,6 +1811,7 @@ impl NetManager {
 
     fn end_run(&self, state: &mut NetInnerState) {
         self.init_settings.save_state.reset();
+        self.last_backup_secs.store(0, Ordering::Relaxed);
         self.run_ended_signal.store(true, Ordering::Relaxed);
         {
             let mut settings = self.pending_settings.lock().unwrap();

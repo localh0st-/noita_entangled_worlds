@@ -18,6 +18,7 @@ pub struct PlayerRunStatus {
     pub orbs: u32,
     pub bosses: Vec<String>,
     pub perks: Vec<(String, u32)>,
+    pub in_hm: bool,
 }
 
 #[derive(Debug, Decode, Encode, Clone)]

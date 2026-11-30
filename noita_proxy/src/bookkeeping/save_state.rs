@@ -5,6 +5,7 @@ use std::{
         Arc,
         atomic::{self, AtomicBool},
     },
+    time::UNIX_EPOCH,
 };
 
 use tracing::{error, info, warn};
@@ -115,6 +116,16 @@ impl SaveState {
 
     pub(crate) fn load_player_backup(&self) -> Option<String> {
         fs::read_to_string(self.player_backup_path()).ok()
+    }
+
+    pub(crate) fn player_backup_mtime_secs(&self) -> Option<u64> {
+        fs::metadata(self.player_backup_path())
+            .ok()?
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs())
     }
 
     pub(crate) fn clear_player_backup(&self) {

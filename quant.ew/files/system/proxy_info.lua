@@ -50,7 +50,8 @@ local function send_run_status(mx, my)
     end
     table.sort(perks)
     local perk_str = #perks > 0 and table.concat(perks, ",") or "-"
-    local payload = biome .. " " .. tostring(orbs) .. " " .. boss_str .. " " .. perk_str
+    local in_hm = string.find(raw_biome, "holymountain", 1, true) ~= nil and "1" or "0"
+    local payload = biome .. " " .. tostring(orbs) .. " " .. boss_str .. " " .. perk_str .. " " .. in_hm
     if payload ~= last_run_status_payload then
         last_run_status_payload = payload
         net.proxy_send("run_status", payload)

@@ -307,6 +307,21 @@ impl RemoteDiffModel {
     pub(crate) fn set_shared_gold_drops(&mut self, shared: bool) {
         self.shared_gold_drops = shared;
     }
+    pub(crate) fn is_tracked(&self, entity: EntityID) -> bool {
+        self.tracked.contains_right(&entity)
+    }
+    pub(crate) fn has_nearby_same_file(
+        &self,
+        filename: &str,
+        x: f32,
+        y: f32,
+        radius_sq: f32,
+    ) -> bool {
+        self.entity_infos.values().any(|info| {
+            matches!(&info.spawn_info, EntitySpawnInfo::Filename(f) if f == filename)
+                && (info.x - x).powi(2) + (info.y - y).powi(2) <= radius_sq
+        })
+    }
     /*pub fn has_gid(&self, gid: Gid) -> bool {
         self.lid_to_gid.iter().any(|(_, g)| *g == gid)
     }*/

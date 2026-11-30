@@ -600,7 +600,9 @@ impl Module for EntitySync {
                     })
                     .unwrap_or(true)
             {
-                if kill {
+                let is_known_tracked = self.local_diff_model.is_entity_tracked(entity)
+                    || self.remote_models.values().any(|r| r.is_tracked(entity));
+                if kill || !is_known_tracked {
                     entity.kill();
                 }
             } else {
@@ -622,6 +624,20 @@ impl Module for EntitySync {
                     let is_phys = diff_model::has_physics_body(&handle);
                     if is_item || is_phys {
                         let (ix, iy) = entity.position()?;
+                        if !is_item
+                            && is_phys
+                            && handle.has_tag(const { CachedTag::from_tag("ew_synced") })
+                        {
+                            let fname = entity.filename()?;
+                            if !fname.is_empty()
+                                && self.remote_models.values().any(|r| {
+                                    r.has_nearby_same_file(&fname, ix as f32, iy as f32, 256.0)
+                                })
+                            {
+                                entity.kill();
+                                return Ok(());
+                            }
+                        }
                         if is_item {
                             diff_model::hold_over_ungenerated_world(&mut handle, ix, iy)?;
                         }

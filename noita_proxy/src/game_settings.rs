@@ -28,6 +28,8 @@ const HM_GOLD_REVIVE_HINT: &str = "Drop a teammate's Heart Statue inside a Holy 
 
 const GLOBAL_TWWE_HINT: &str = "Off (default): proximity aura when standing next to a teammate with the perk. On: grants Tinker with Wands Everywhere globally to everyone.";
 
+const HM_WARP_HINT: &str = "Lets players warp to a teammate inside a Holy Mountain (via the Warp button in the player list, or automatically on fresh late join).";
+
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorldSyncPerfPreset {
     Smooth,
@@ -267,6 +269,7 @@ pub struct GameSettings {
     pub revive_in_hm_gold: Option<bool>,
     pub revive_in_hm_hp_pct: Option<u32>,
     pub global_twwe: Option<bool>,
+    pub allow_hm_warp: Option<bool>,
 }
 
 pub struct DefaultSettings {
@@ -307,6 +310,7 @@ pub struct DefaultSettings {
     pub revive_in_hm_gold: bool,
     pub revive_in_hm_hp_pct: u32,
     pub global_twwe: bool,
+    pub allow_hm_warp: bool,
 }
 
 impl Default for DefaultSettings {
@@ -349,6 +353,7 @@ impl Default for DefaultSettings {
             revive_in_hm_gold: false,
             revive_in_hm_hp_pct: 25,
             global_twwe: false,
+            allow_hm_warp: false,
         }
     }
 }
@@ -802,6 +807,16 @@ impl GameSettings {
                     .changed()
                 {
                     game_settings.home_on_players = Some(temp)
+                }
+            }
+            {
+                let mut temp = game_settings.allow_hm_warp.unwrap_or(def.allow_hm_warp);
+                if ui
+                    .checkbox(&mut temp, "Allow Holy Mountain warp (late join)")
+                    .on_hover_text(HM_WARP_HINT)
+                    .changed()
+                {
+                    game_settings.allow_hm_warp = Some(temp);
                 }
             }
             ui.add_space(10.0);
