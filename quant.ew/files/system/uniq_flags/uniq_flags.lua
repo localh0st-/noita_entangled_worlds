@@ -37,7 +37,7 @@ local function get_personal_wand_biomes()
     return cached_wand_biomes
 end
 
-local function is_personal_wand_biome(x, y)
+function module.is_personal_wand_biome(x, y)
     if x == nil or y == nil then
         return false
     end
@@ -48,14 +48,17 @@ local function is_personal_wand_biome(x, y)
     return get_personal_wand_biomes()[string.upper(biome)] == true
 end
 
-local function make_personal_wand(ent)
+function module.make_personal_wand(ent)
     ewext.notrack(ent)
     EntityAddTag(ent, "ew_no_enemy_sync")
     EntityAddTag(ent, "ew_personal_wand")
-    EntityAddComponent2(ent, "LuaComponent", {
-        script_throw_item = "mods/quant.ew/files/system/entity_sync_helper/item_notify.lua",
-        execute_every_n_frame = -1,
-    })
+    if EntityGetFirstComponentIncludingDisabled(ent, "LuaComponent", "ew_des_lua") == nil then
+        EntityAddComponent2(ent, "LuaComponent", {
+            _tags = "enabled_in_world,enabled_in_hand,enabled_in_inventory,ew_des_lua,ew_remove_on_send",
+            script_throw_item = "mods/quant.ew/files/system/entity_sync_helper/item_notify.lua",
+            execute_every_n_frame = -1,
+        })
+    end
 end
 
 function module.on_new_entity(arr)
@@ -99,9 +102,9 @@ function module.on_new_entity(arr)
                         ctx.proxy_opt.per_player_wands
                         and EntityHasTag(ent, "wand")
                         and EntityGetFirstComponentIncludingDisabled(ent, "ItemCostComponent") == nil
-                        and is_personal_wand_biome(x, y)
+                        and module.is_personal_wand_biome(x, y)
                     then
-                        make_personal_wand(ent)
+                        module.make_personal_wand(ent)
                     else
                         local flag = f .. ":" .. sx .. ":" .. sy
                         ewext.notrack(ent)

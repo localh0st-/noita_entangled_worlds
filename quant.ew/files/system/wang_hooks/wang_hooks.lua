@@ -266,12 +266,150 @@ local function run_spawn_fn(file, fn, x, y, w, h, is_open_path)
     )
 end
 
+local PERSONAL_WAND_SPAWN_FNS = {
+    spawn_wands = true,
+    spawn_trapwand = true,
+}
+
+local discovered_personal_wands = {}
+local pending_personal_wands = {}
+local PERSONAL_WAND_SPAWN_RADIUS_SQ = 360 * 360
+
+local function is_personal_wand_spawn(fn, x, y)
+    return ctx.proxy_opt.per_player_wands
+        and PERSONAL_WAND_SPAWN_FNS[fn] == true
+        and uniq_flags.is_personal_wand_biome(x, y)
+end
+
+local function personal_wand_key(fn, x, y)
+    return fn .. "_" .. tostring(x) .. "_" .. tostring(y)
+end
+
+local function queue_personal_wand(file, fn, x, y, w, h, is_open_path)
+    local key = personal_wand_key(fn, x, y)
+    local entry = {
+        file = file,
+        fn = fn,
+        x = x,
+        y = y,
+        w = w,
+        h = h,
+        is_open_path = is_open_path == true,
+    }
+    discovered_personal_wands[key] = entry
+    if not GameHasFlagRun("ew_pwand_" .. key) then
+        pending_personal_wands[key] = entry
+    end
+end
+
+local function spawn_personal_wand_local(entry)
+    local max_before = EntitiesGetMaxID()
+    run_spawn_fn(entry.file, entry.fn, entry.x, entry.y, entry.w, entry.h, entry.is_open_path)
+    local max_after = EntitiesGetMaxID()
+    local spawned_any = false
+    for ent = max_before + 1, max_after do
+        if EntityGetIsAlive(ent) then
+            spawned_any = true
+            if
+                EntityGetRootEntity(ent) == ent
+                and EntityHasTag(ent, "wand")
+                and EntityGetFirstComponentIncludingDisabled(ent, "ItemCostComponent") == nil
+            then
+                uniq_flags.make_personal_wand(ent)
+            end
+        end
+    end
+    return spawned_any
+end
+
+rpc.opts_reliable()
+rpc.opts_everywhere()
+function rpc.register_personal_wand(file, fn, x, y, w, h, is_open_path)
+    if ctx.proxy_opt.per_player_wands then
+        queue_personal_wand(file, fn, x, y, w, h, is_open_path)
+    end
+end
+
+rpc.opts_reliable()
+function rpc.sync_personal_wands(entries)
+    if not ctx.proxy_opt.per_player_wands or entries == nil then
+        return
+    end
+    for _, entry in ipairs(entries) do
+        queue_personal_wand(entry.file, entry.fn, entry.x, entry.y, entry.w, entry.h, entry.is_open_path)
+    end
+end
+
+function module.on_client_spawned(peer_id)
+    if not ctx.proxy_opt.per_player_wands then
+        return
+    end
+    if not ctx.is_host and peer_id ~= ctx.host_id then
+        return
+    end
+    local entries = {}
+    for _, entry in pairs(discovered_personal_wands) do
+        table.insert(entries, entry)
+    end
+    if #entries > 0 then
+        rpc.sync_personal_wands(entries)
+    end
+end
+
+function module.on_world_update()
+    if GameGetFrameNum() % 10 ~= 0 or next(pending_personal_wands) == nil then
+        return
+    end
+    if not ctx.proxy_opt.per_player_wands or ctx.spectating_over_peer_id ~= nil then
+        return
+    end
+    local my_ent = ctx.my_player and ctx.my_player.entity
+    if my_ent == nil or not EntityGetIsAlive(my_ent) or EntityHasTag(my_ent, "ew_notplayer") then
+        return
+    end
+    local px, py = EntityGetTransform(my_ent)
+    if px == nil or py == nil then
+        return
+    end
+    local to_spawn = nil
+    for key, entry in pairs(pending_personal_wands) do
+        if GameHasFlagRun("ew_pwand_" .. key) then
+            pending_personal_wands[key] = nil
+        else
+            local dx = px - entry.x
+            local dy = py - entry.y
+            if
+                dx * dx + dy * dy <= PERSONAL_WAND_SPAWN_RADIUS_SQ
+                and DoesWorldExistAt(entry.x - 16, entry.y - 32, entry.x + 16, entry.y + 64)
+            then
+                to_spawn = to_spawn or {}
+                to_spawn[key] = entry
+            end
+        end
+    end
+    if to_spawn ~= nil then
+        for key, entry in pairs(to_spawn) do
+            local flag = "ew_pwand_" .. key
+            if GameHasFlagRun(flag) then
+                pending_personal_wands[key] = nil
+            elseif spawn_personal_wand_local(entry) then
+                pending_personal_wands[key] = nil
+                GameAddFlagRun(flag)
+            end
+        end
+    end
+end
+
 local function run_spawn_fn_if_uniq(file, fn, x, y, w, h, is_open_path)
     -- Check if we have been called already.
     -- file shouldn't be significant, as (fn, x, y) seem to be always unique
     async(function()
         local flag = "wspwn_" .. fn .. "_" .. x .. "_" .. y
         if uniq_flags.request_flag(flag) then
+            if is_personal_wand_spawn(fn, x, y) then
+                rpc.register_personal_wand(file, fn, x, y, w, h, is_open_path)
+                return
+            end
             -- Wait briefly for the terrain around the spawn point to finish
             -- streaming in so shop shelves (LoadPixelScene), spells/wands,
             -- worm crystals, and tall Holy Mountain statues do not land in an

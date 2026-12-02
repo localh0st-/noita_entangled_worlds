@@ -1,15 +1,12 @@
-## Noita Entangled Worlds v1.6.19
+## Noita Entangled Worlds v1.6.20
 
-Per-player world wands (configurable per biome) and host world priority default update:
+Fix for **Per-player world wands** in Mines and other selected biomes:
 
-- **Per-player world wands**:
-  - New host setting (**Per-player world wands**, off by default) with a configurable biome checklist (defaulting to Mines, Collapsed Mines, Coal Pits, Fungal Caverns, and Snowy Depths, plus **First 2 / First 3 / All / None** quick buttons).
-  - In selected biomes, each player sees and gets their own copy of world-spawned pedestal wands (like hearts and Tower wands). Holy Mountain shop wands stay shared, and intentionally dropped/thrown wands still sync normally to teammates.
-- **Host world priority default**:
-  - **Prefer host authority for onscreen chunks** (`host_world_priority`) now defaults to `false`.
-- **Periodic dirty-chunk checkpointing**:
-  - Authority peers now checkpoint modified chunks to host `chunk_storage` every 2 seconds (up to 4 chunks/tick), preventing brief disconnects or relogs from refilling recently mined tunnels and suffocating players.
-- Includes all `v1.6.18` fixes (invulnerable enemy `ew_immortal` / HP-sync fixes, invalid physics body ID guard, stale component cache eviction, and separated macOS release workflow).
+- **Fixed per-player world wand spawning**:
+  - Pedestal wands (`spawn_wands` from `wand_altar.png` / `wand_altar_vault.png` and `spawn_trapwand` in Mines) do not carry `PositionSeedComponent` and were previously only executed on the first peer to enter a chunk.
+  - `wang_hooks` now broadcasts discovered altar/trap wand sites in selected biomes to all peers (and syncs them to late-joining players), spawning each player's own local copy once when they approach the altar and tagging it before entity sync tracks it.
+  - Dropped/thrown personal wands still clear their personal tags and sync normally to teammates, and Holy Mountain shop wands stay shared.
+- Includes all `v1.6.19` changes (configurable per-player world wand biome list, `host_world_priority` default `false`, and periodic dirty-chunk checkpointing to host storage).
 
 ## Installation
 
