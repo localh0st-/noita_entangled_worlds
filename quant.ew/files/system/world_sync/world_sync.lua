@@ -174,12 +174,12 @@ end
 -- Client Rings 0..2 use priority 4..6, and offscreen Ring 3 uses 8 (host)
 -- or 9 (client). When disabled, all peers use 0..2 and Ring 3 uses 3.
 local function get_base_priority()
-    local host_priority = ctx.proxy_opt.host_world_priority ~= false
+    local host_priority = ctx.proxy_opt.host_world_priority == true
     return (host_priority and not ctx.is_host) and 4 or 0
 end
 
 local function get_outer_priority()
-    local host_priority = ctx.proxy_opt.host_world_priority ~= false
+    local host_priority = ctx.proxy_opt.host_world_priority == true
     return host_priority and (ctx.is_host and 8 or 9) or 3
 end
 

@@ -30,6 +30,25 @@ const GLOBAL_TWWE_HINT: &str = "Off (default): proximity aura when standing next
 
 const HM_WARP_HINT: &str = "Lets players warp to a teammate inside a Holy Mountain (via the Warp button in the player list, or automatically on fresh late join).";
 
+const PER_PLAYER_WANDS_HINT: &str = "Each player gets their own copy of world-spawned pedestal wands in the selected biomes. Holy Mountain shop wands stay shared, and dropped wands still sync normally.";
+
+const FIRST_TWO_WAND_BIOMES: &str = "COALMINE,COALMINE_ALT,EXCAVATIONSITE,FUNGICAVE";
+
+const DEFAULT_WAND_BIOMES: &str = "COALMINE,COALMINE_ALT,EXCAVATIONSITE,FUNGICAVE,SNOWCAVE";
+
+pub const KNOWN_WAND_BIOMES: &[(&str, &str)] = &[
+    ("COALMINE", "Mines"),
+    ("COALMINE_ALT", "Collapsed Mines"),
+    ("EXCAVATIONSITE", "Coal Pits"),
+    ("FUNGICAVE", "Fungal Caverns"),
+    ("SNOWCAVE", "Snowy Depths"),
+    ("SNOWCASTLE", "Hiisi Base"),
+    ("RAINFOREST", "Underground Jungle"),
+    ("RAINFOREST_DARK", "Lukki Lair"),
+    ("VAULT", "The Vault"),
+    ("CRYPT", "Temple of the Art"),
+];
+
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorldSyncPerfPreset {
     Smooth,
@@ -270,6 +289,8 @@ pub struct GameSettings {
     pub revive_in_hm_hp_pct: Option<u32>,
     pub global_twwe: Option<bool>,
     pub allow_hm_warp: Option<bool>,
+    pub per_player_wands: Option<bool>,
+    pub per_player_wand_biomes: Option<String>,
 }
 
 pub struct DefaultSettings {
@@ -311,6 +332,8 @@ pub struct DefaultSettings {
     pub revive_in_hm_hp_pct: u32,
     pub global_twwe: bool,
     pub allow_hm_warp: bool,
+    pub per_player_wands: bool,
+    pub per_player_wand_biomes: String,
 }
 
 impl Default for DefaultSettings {
@@ -334,7 +357,7 @@ impl Default for DefaultSettings {
             share_gold: false,
             shared_gold_drops: false,
             nice_terraforming: true,
-            host_world_priority: true,
+            host_world_priority: false,
             same_loadout: false,
             duplicate: false,
             disable_kummitus: false,
@@ -354,6 +377,8 @@ impl Default for DefaultSettings {
             revive_in_hm_hp_pct: 25,
             global_twwe: false,
             allow_hm_warp: false,
+            per_player_wands: false,
+            per_player_wand_biomes: DEFAULT_WAND_BIOMES.to_string(),
         }
     }
 }
@@ -817,6 +842,63 @@ impl GameSettings {
                     .changed()
                 {
                     game_settings.allow_hm_warp = Some(temp);
+                }
+            }
+            {
+                let mut enabled_wands = game_settings
+                    .per_player_wands
+                    .unwrap_or(def.per_player_wands);
+                if ui
+                    .checkbox(&mut enabled_wands, "Per-player world wands")
+                    .on_hover_text(PER_PLAYER_WANDS_HINT)
+                    .changed()
+                {
+                    game_settings.per_player_wands = Some(enabled_wands);
+                }
+                if enabled_wands {
+                    let raw_biomes = game_settings
+                        .per_player_wand_biomes
+                        .clone()
+                        .unwrap_or(def.per_player_wand_biomes);
+                    let biome_set = parse_csv_ids(&raw_biomes);
+                    ui.indent("per_player_wand_biomes_indent", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Biomes:");
+                            if ui.small_button("First 2").clicked() {
+                                game_settings.per_player_wand_biomes =
+                                    Some(FIRST_TWO_WAND_BIOMES.to_string());
+                            }
+                            if ui.small_button("First 3").clicked() {
+                                game_settings.per_player_wand_biomes =
+                                    Some(DEFAULT_WAND_BIOMES.to_string());
+                            }
+                            if ui.small_button("All").clicked() {
+                                let all: BTreeSet<String> = KNOWN_WAND_BIOMES
+                                    .iter()
+                                    .map(|(id, _)| (*id).to_string())
+                                    .collect();
+                                game_settings.per_player_wand_biomes = Some(format_csv_ids(&all));
+                            }
+                            if ui.small_button("None").clicked() {
+                                game_settings.per_player_wand_biomes = Some(String::new());
+                            }
+                        });
+                        egui::Grid::new("per_player_wand_biomes_grid")
+                            .num_columns(2)
+                            .spacing([12.0, 2.0])
+                            .show(ui, |ui| {
+                                for (idx, (id, label)) in KNOWN_WAND_BIOMES.iter().enumerate() {
+                                    let mut checked = biome_set.contains(*id);
+                                    if ui.checkbox(&mut checked, *label).changed() {
+                                        let updated = set_csv_id(&raw_biomes, id, checked);
+                                        game_settings.per_player_wand_biomes = Some(updated);
+                                    }
+                                    if idx % 2 == 1 {
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                    });
                 }
             }
             ui.add_space(10.0);

@@ -1182,6 +1182,8 @@ impl NetManager {
         );
         let allow_hm_warp = settings.allow_hm_warp.unwrap_or(def.allow_hm_warp);
         state.try_ws_write_option("allow_hm_warp", allow_hm_warp);
+        let per_player_wands = settings.per_player_wands.unwrap_or(def.per_player_wands);
+        state.try_ws_write_option("per_player_wands", per_player_wands);
         state.try_ws_write_option("debug", settings.debug_mode.unwrap_or(def.debug_mode));
         if self.is_host() {
             self.duplicate.store(
@@ -1313,9 +1315,14 @@ impl NetManager {
         let perk_ban_list = sanitize_csv(lst.perk_ban_list.unwrap_or(def.perk_ban_list));
         let spell_ban_list = sanitize_csv(lst.spell_ban_list.unwrap_or(def.spell_ban_list));
         let disabled_globals = sanitize_csv(lst.disabled_globals.unwrap_or(def.disabled_globals));
+        let wand_biomes = sanitize_csv(
+            lst.per_player_wand_biomes
+                .unwrap_or(def.per_player_wand_biomes),
+        );
         state.try_ws_write_option("perk_ban_list", perk_ban_list.as_str());
         state.try_ws_write_option("spell_ban_list", spell_ban_list.as_str());
         state.try_ws_write_option("disabled_globals", disabled_globals.as_str());
+        state.try_ws_write_option("per_player_wand_biomes", wand_biomes.as_str());
         let global_twwe = settings.global_twwe.unwrap_or(def.global_twwe);
         state.try_ws_write_option("global_twwe", global_twwe);
         let perf_preset =

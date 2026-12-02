@@ -22,6 +22,42 @@ local function request_flag_slow(flag, ent)
     net.send_flags("1" .. ent .. " " .. flag)
 end
 
+local cached_wand_biomes_raw = nil
+local cached_wand_biomes = {}
+
+local function get_personal_wand_biomes()
+    local raw = ctx.proxy_opt.per_player_wand_biomes or ""
+    if raw ~= cached_wand_biomes_raw then
+        cached_wand_biomes_raw = raw
+        cached_wand_biomes = {}
+        for id in string.gmatch(raw, "[^,%s]+") do
+            cached_wand_biomes[string.upper(id)] = true
+        end
+    end
+    return cached_wand_biomes
+end
+
+local function is_personal_wand_biome(x, y)
+    if x == nil or y == nil then
+        return false
+    end
+    local biome = BiomeMapGetName(x, y) or ""
+    if string.sub(biome, 1, 7) == "$biome_" then
+        biome = string.sub(biome, 8)
+    end
+    return get_personal_wand_biomes()[string.upper(biome)] == true
+end
+
+local function make_personal_wand(ent)
+    ewext.notrack(ent)
+    EntityAddTag(ent, "ew_no_enemy_sync")
+    EntityAddTag(ent, "ew_personal_wand")
+    EntityAddComponent2(ent, "LuaComponent", {
+        script_throw_item = "mods/quant.ew/files/system/entity_sync_helper/item_notify.lua",
+        execute_every_n_frame = -1,
+    })
+end
+
 function module.on_new_entity(arr)
     for _, ent in ipairs(arr) do
         if
@@ -59,9 +95,18 @@ function module.on_new_entity(arr)
                 local sx = ComponentGetValue2(seed, "pos_x")
                 local sy = ComponentGetValue2(seed, "pos_y")
                 if sx ~= 0 or sy ~= 0 then
-                    local flag = f .. ":" .. sx .. ":" .. sy
-                    ewext.notrack(ent)
-                    request_flag_slow(flag, ent)
+                    if
+                        ctx.proxy_opt.per_player_wands
+                        and EntityHasTag(ent, "wand")
+                        and EntityGetFirstComponentIncludingDisabled(ent, "ItemCostComponent") == nil
+                        and is_personal_wand_biome(x, y)
+                    then
+                        make_personal_wand(ent)
+                    else
+                        local flag = f .. ":" .. sx .. ":" .. sy
+                        ewext.notrack(ent)
+                        request_flag_slow(flag, ent)
+                    end
                 end
             end
         end

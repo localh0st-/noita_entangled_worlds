@@ -161,6 +161,10 @@ util.add_cross_call("ew_thrown", function(thrown_item)
         and not EntityHasTag(thrown_item, "ew_peer")
         and not EntityHasTag(thrown_item, "ew_client")
     then
+        if EntityHasTag(thrown_item, "ew_personal_wand") then
+            EntityRemoveTag(thrown_item, "ew_personal_wand")
+            EntityRemoveTag(thrown_item, "ew_no_enemy_sync")
+        end
         table.insert(thrown, thrown_item)
     end
 end)
