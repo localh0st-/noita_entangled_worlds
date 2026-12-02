@@ -938,7 +938,10 @@ impl WorldManager {
 
     fn checkpoint_dirty_storage(&mut self, now: Instant) {
         self.dirty_storage_since.retain(|chunk, _| {
-            matches!(self.chunk_state.get(chunk), Some(ChunkState::Authority { .. }))
+            matches!(
+                self.chunk_state.get(chunk),
+                Some(ChunkState::Authority { .. })
+            )
         });
         let mut due = Vec::new();
         for (&chunk, &since) in self.dirty_storage_since.iter() {
@@ -4563,25 +4566,17 @@ mod state_machine_tests {
             header: Header {
                 x: chunk.0 * CHUNK_SIZE as i32,
                 y: chunk.1 * CHUNK_SIZE as i32,
-                w: (CHUNK_SIZE - 1) as u8,
-                h: (CHUNK_SIZE - 1) as u8,
+                w: 0,
+                h: 0,
+                run_count: 1,
             },
-            runs: vec![
-                PixelRun {
-                    length: 1,
-                    data: RawPixel {
-                        material: 0,
-                        flags: 0,
-                    },
+            runs: vec![PixelRun {
+                length: 1,
+                data: RawPixel {
+                    material: 0,
+                    flags: 0,
                 },
-                PixelRun {
-                    length: (CHUNK_SIZE * CHUNK_SIZE - 1) as u32,
-                    data: RawPixel {
-                        material: 5,
-                        flags: 0,
-                    },
-                },
-            ],
+            }],
         });
         client.add_end(0, &[0, 0, 0, 0, 0, 0]);
         let _ = client.get_emitted_msgs();
