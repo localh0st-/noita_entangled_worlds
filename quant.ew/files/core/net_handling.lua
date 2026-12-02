@@ -22,7 +22,10 @@ function net_handling.proxy.normal_flag(_, flag, new)
     if waiters ~= nil then
         net_handling.pending_requests[flag] = nil
         for i, coro in ipairs(waiters) do
-            coroutine.resume(coro, i == 1 and new == "true")
+            local ok, err = coroutine.resume(coro, i == 1 and new == "true")
+            if not ok then
+                util.print_error(tostring(err))
+            end
         end
     end
 end

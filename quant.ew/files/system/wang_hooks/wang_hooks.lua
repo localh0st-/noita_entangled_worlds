@@ -360,7 +360,10 @@ function module.on_world_update()
     if GameGetFrameNum() % 10 ~= 0 or next(pending_personal_wands) == nil then
         return
     end
-    if not ctx.proxy_opt.per_player_wands or ctx.spectating_over_peer_id ~= nil then
+    if
+        not ctx.proxy_opt.per_player_wands
+        or (ctx.spectating_over_peer_id ~= nil and ctx.spectating_over_peer_id ~= ctx.my_id)
+    then
         return
     end
     local my_ent = ctx.my_player and ctx.my_player.entity
