@@ -7,6 +7,8 @@ Per-player world wands (configurable per biome) and host world priority default 
   - In selected biomes, each player sees and gets their own copy of world-spawned pedestal wands (like hearts and Tower wands). Holy Mountain shop wands stay shared, and intentionally dropped/thrown wands still sync normally to teammates.
 - **Host world priority default**:
   - **Prefer host authority for onscreen chunks** (`host_world_priority`) now defaults to `false`.
+- **Periodic dirty-chunk checkpointing**:
+  - Authority peers now checkpoint modified chunks to host `chunk_storage` every 2 seconds (up to 4 chunks/tick), preventing brief disconnects or relogs from refilling recently mined tunnels and suffocating players.
 - Includes all `v1.6.18` fixes (invulnerable enemy `ew_immortal` / HP-sync fixes, invalid physics body ID guard, stale component cache eviction, and separated macOS release workflow).
 
 ## Installation

@@ -237,6 +237,10 @@ pub(crate) struct WorldManager {
     /// or races mid-handshake, `reconcile_stalled_states` recovers after
     /// `PENDING_STATE_TIMEOUT` instead of leaving the client wedged forever.
     pending_state_since: FxHashMap<ChunkCoord, Instant>,
+    /// Authority chunks with local pixel edits not yet checkpointed to host
+    /// `chunk_storage`. Periodically flushed so a sudden client disconnect and
+    /// reconnect does not overwrite newly dug tunnels back to solid rock.
+    dirty_storage_since: FxHashMap<ChunkCoord, Instant>,
     world_num: i32,
     pub materials: FxHashMap<u16, (u32, u32, CellType, u32)>,
     is_storage_recent: FxHashSet<ChunkCoord>,
@@ -267,6 +271,10 @@ impl WorldManager {
     /// Maximum time a chunk may stay in a transient authority/listen handshake
     /// (`WaitingForAuthority`, `Transfer`, `WantToGetAuth`) before retrying.
     const PENDING_STATE_TIMEOUT: Duration = Duration::from_secs(3);
+    /// How often dirty authority chunks are checkpointed to host `chunk_storage`
+    /// so brief disconnects or crashes don't roll back recent mining.
+    const STORAGE_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
+    const MAX_STORAGE_CHECKPOINTS_PER_TICK: usize = 4;
 
     #[allow(clippy::type_complexity)]
     pub(crate) fn new(
@@ -341,6 +349,7 @@ impl WorldManager {
                 listener_drift_since: Default::default(),
                 seen_local_chunks: Default::default(),
                 pending_state_since: Default::default(),
+                dirty_storage_since: Default::default(),
                 world_num: 0,
                 materials: Default::default(),
                 is_storage_recent: Default::default(),
@@ -394,6 +403,7 @@ impl WorldManager {
         self.listener_drift_since.clear();
         self.seen_local_chunks.clear();
         self.pending_state_since.clear();
+        self.dirty_storage_since.clear();
     }
 
     /// Re-emits a chunk's full inbound snapshot to Noita after Noita reports
@@ -612,6 +622,11 @@ impl WorldManager {
                 new_authority,
                 sent_take_auth,
             } => {
+                if is_pixel_dirty {
+                    self.dirty_storage_since
+                        .entry(chunk)
+                        .or_insert_with(Instant::now);
+                }
                 let priority_changed = *pri != priority;
                 if priority_changed {
                     *pri = priority;
@@ -786,6 +801,7 @@ impl WorldManager {
                 self.pending_noita_apply.remove(chunk);
                 self.listener_drift_since.remove(chunk);
                 self.pending_state_since.remove(chunk);
+                self.dirty_storage_since.remove(chunk);
             }
             retain
         });
@@ -793,6 +809,7 @@ impl WorldManager {
         let now = Instant::now();
         self.reconcile_stalled_states(now);
         self.reconcile_listener_drift(now);
+        self.checkpoint_dirty_storage(now);
     }
 
     fn last_request_priority(&self, chunk: ChunkCoord) -> u8 {
@@ -919,6 +936,44 @@ impl WorldManager {
         }
     }
 
+    fn checkpoint_dirty_storage(&mut self, now: Instant) {
+        self.dirty_storage_since.retain(|chunk, _| {
+            matches!(self.chunk_state.get(chunk), Some(ChunkState::Authority { .. }))
+        });
+        let mut due = Vec::new();
+        for (&chunk, &since) in self.dirty_storage_since.iter() {
+            if now.saturating_duration_since(since) >= Self::STORAGE_CHECKPOINT_INTERVAL {
+                due.push(chunk);
+                if due.len() >= Self::MAX_STORAGE_CHECKPOINTS_PER_TICK {
+                    break;
+                }
+            }
+        }
+        for chunk in due {
+            self.dirty_storage_since.remove(&chunk);
+            let Some(chunk_data) = self.outbound_model.get_chunk_data(chunk) else {
+                continue;
+            };
+            if self.is_host {
+                let _ = self.tx.send((chunk, chunk_data.clone()));
+                self.chunk_storage.insert(chunk, chunk_data);
+                self.chunk_generator
+                    .entry(chunk)
+                    .or_insert(Some(self.my_peer_id));
+            } else {
+                self.emit_msg(
+                    Destination::Host,
+                    WorldNetMessage::UpdateStorage {
+                        chunk,
+                        chunk_data: Some(chunk_data),
+                        world_num: self.world_num,
+                        priority: None,
+                    },
+                );
+            }
+        }
+    }
+
     pub(crate) fn diagnostics(&self) -> WorldDiagnostics {
         let mut chunks_authority = 0;
         let mut chunks_listening = 0;
@@ -987,6 +1042,7 @@ impl WorldManager {
         self.listener_drift_since.clear();
         self.seen_local_chunks.clear();
         self.pending_state_since.clear();
+        self.dirty_storage_since.clear();
         self.is_storage_recent.clear();
         self.explosion_pointer.clear();
         self.explosion_data.clear();
@@ -4492,5 +4548,57 @@ mod state_machine_tests {
         let decoded = NoitaWorldUpdate::load(&updates[0]);
         assert_eq!(decoded.runs[0].data.material, 0);
         assert_eq!(decoded.runs[1].data.material, 7);
+    }
+
+    #[test]
+    fn dirty_authority_chunks_checkpoint_to_host_storage() {
+        use super::world_model::encoding::{Header, PixelRun, RawPixel};
+        let mut client = make_world(false, 2);
+        let chunk = ChunkCoord(3, 4);
+        client.chunk_state.insert(chunk, ChunkState::authority(0));
+
+        let c5 = ChunkData::new(5);
+        client.outbound_model.apply_chunk_data_silent(chunk, &c5);
+        client.add_update(NoitaWorldUpdate {
+            header: Header {
+                x: chunk.0 * CHUNK_SIZE as i32,
+                y: chunk.1 * CHUNK_SIZE as i32,
+                w: (CHUNK_SIZE - 1) as u8,
+                h: (CHUNK_SIZE - 1) as u8,
+            },
+            runs: vec![
+                PixelRun {
+                    length: 1,
+                    data: RawPixel {
+                        material: 0,
+                        flags: 0,
+                    },
+                },
+                PixelRun {
+                    length: (CHUNK_SIZE * CHUNK_SIZE - 1) as u32,
+                    data: RawPixel {
+                        material: 5,
+                        flags: 0,
+                    },
+                },
+            ],
+        });
+        client.add_end(0, &[0, 0, 0, 0, 0, 0]);
+        let _ = client.get_emitted_msgs();
+        assert!(client.dirty_storage_since.contains_key(&chunk));
+
+        let later = Instant::now() + WorldManager::STORAGE_CHECKPOINT_INTERVAL;
+        client.checkpoint_dirty_storage(later);
+        assert!(!client.dirty_storage_since.contains_key(&chunk));
+        let msgs = client.get_emitted_msgs();
+        assert!(msgs.iter().any(|m| matches!(
+            m.msg,
+            WorldNetMessage::UpdateStorage {
+                chunk: c,
+                chunk_data: Some(_),
+                priority: None,
+                ..
+            } if c == chunk
+        )));
     }
 }
