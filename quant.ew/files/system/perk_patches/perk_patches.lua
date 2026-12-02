@@ -8,6 +8,17 @@ ModLuaFileAppend(
     "mods/quant.ew/files/system/perk_patches/append/cosmetics_append.lua"
 )
 
+for _, radar_file in ipairs({
+    "data/scripts/perks/radar_wand.lua",
+    "data/scripts/perks/radar_item.lua",
+}) do
+    util.prepend(
+        radar_file,
+        "if( IsPlayer( parent ) == false ) then",
+        'if( IsPlayer( parent ) == false and not EntityHasTag( parent, "ew_peer" ) and not EntityHasTag( parent, "ew_client" ) ) then'
+    )
+end
+
 if ctx.proxy_opt.game_mode == "shared_health" then
     --print("Loading extra perk patches for shared health mode")
     ModLuaFileAppend(

@@ -1,11 +1,11 @@
-## Noita Entangled Worlds v1.6.21
+## Noita Entangled Worlds v1.6.22
 
-Hotfix for **Per-player world wands** not spawning in selected biomes:
+Quality-of-life fix for **Wand Radar** and **Item Radar**:
 
-- **Fixed personal wand spawn guard**:
-  - `spectate.lua` sets `ctx.spectating_over_peer_id = ctx.my_id` (not `nil`) while alive, which caused `wang_hooks.on_world_update` to return early and skip spawning queued personal wands. Fixed to only skip when spectating another peer (`ctx.spectating_over_peer_id ~= ctx.my_id`).
-  - `net_handling.proxy.normal_flag` now logs coroutine resume errors instead of silently swallowing them.
-- Includes all `v1.6.20` / `v1.6.19` changes (per-player world wands across altars/trap wands in selected biomes, `host_world_priority` default `false`, and periodic dirty-chunk checkpointing to host storage).
+- **Ignore teammates on Wand Radar & Item Radar**:
+  - Patched `data/scripts/perks/radar_wand.lua` and `data/scripts/perks/radar_item.lua` to skip wands and items held by remote peers (`ew_peer` / `ew_client`), so Wand Radar and Item Radar no longer constantly point at teammates' inventories.
+  - World wands, dropped wands, and enemy-held wands still show up normally.
+- Includes all `v1.6.21` / `v1.6.20` / `v1.6.19` changes (working per-player world wands across selected biomes, `host_world_priority` default `false`, and periodic dirty-chunk checkpointing to host storage).
 
 ## Installation
 
