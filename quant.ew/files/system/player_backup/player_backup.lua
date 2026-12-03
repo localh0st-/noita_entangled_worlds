@@ -12,7 +12,7 @@ local TELEPORT_SETTLE_FRAMES = 12
 local TELEPORT_MAX_FRAMES = 150
 
 local restore_checked = false
-local late_join_checked = false
+local late_join_hint_shown = false
 local restored_on_start = false
 local hm_loaded_from_globals = false
 local has_left_spawn = false
@@ -647,13 +647,10 @@ function module.on_world_update()
             end
         end
     end
-    if not late_join_checked and frame >= 90 and frame % 30 == 0 then
-        if not is_eligible_new_joiner() then
-            late_join_checked = true
-        elseif module.warp_to_recent_hm("Late-join warped to ") then
-            late_join_checked = true
-        elseif frame >= 420 then
-            late_join_checked = true
+    if not late_join_hint_shown and frame >= 60 and frame % 30 == 0 then
+        if module.can_warp_to_hm() then
+            late_join_hint_shown = true
+            GamePrint("Click [Warp to HM] (bottom-right) to warp to the team's Holy Mountain")
         end
     end
     if active_teleport ~= nil then
