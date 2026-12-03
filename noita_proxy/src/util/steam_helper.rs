@@ -1,7 +1,11 @@
 use std::{env, sync::Arc, thread, time::Duration};
 
+use crossbeam::channel;
 use eframe::egui::{self, RichText, TextureHandle, Ui};
-use steamworks::{LobbyId, SResult, SteamAPIInitError, SteamId};
+use steamworks::{
+    CallbackHandle, FriendFlags, FriendState, GameLobbyJoinRequested, LobbyId, SResult,
+    SteamAPIInitError, SteamId,
+};
 use tokio::time;
 use tracing::{error, info, warn};
 
@@ -83,9 +87,22 @@ pub struct LobbyInfo {
     pub is_noita_online: bool,
 }
 
+pub struct FriendLobby {
+    pub lobby_id: LobbyId,
+    pub friend_names: Vec<String>,
+}
+
+pub struct OnlineFriend {
+    pub id: SteamId,
+    pub name: String,
+    pub in_noita: bool,
+}
+
 pub struct SteamState {
     pub client: steamworks::Client,
     lobby_state: LobbyListState,
+    join_requests: channel::Receiver<LobbyId>,
+    _join_callback: CallbackHandle,
 }
 
 pub struct LobbyExtraData {
@@ -110,6 +127,15 @@ impl SteamState {
             error!("Failed to init_authentication: {}", err)
         }
 
+        let (join_tx, join_rx) = channel::unbounded();
+        let join_cb = client.register_callback(move |ev: GameLobbyJoinRequested| {
+            info!(
+                "Steam GameLobbyJoinRequested: lobby={:?} from={:?}",
+                ev.lobby_steam_id, ev.friend_steam_id
+            );
+            let _ = join_tx.send(ev.lobby_steam_id);
+        });
+
         thread::spawn(move || {
             info!("Spawned steam callback thread");
             loop {
@@ -121,7 +147,81 @@ impl SteamState {
         Ok(SteamState {
             client,
             lobby_state: LobbyListState::None,
+            join_requests: join_rx,
+            _join_callback: join_cb,
         })
+    }
+
+    pub(crate) fn poll_join_request(&self) -> Option<LobbyId> {
+        self.join_requests.try_recv().ok()
+    }
+
+    pub(crate) fn friend_lobbies(&self) -> Vec<FriendLobby> {
+        let my_app = self.client.utils().app_id();
+        let friends = self.client.friends();
+        let mut lobbies: Vec<FriendLobby> = Vec::new();
+        for friend in friends.get_friends(FriendFlags::IMMEDIATE) {
+            if let Some(game) = friend.game_played()
+                && game.game.app_id() == my_app
+                && game.lobby.raw() != 0
+            {
+                let name = friend.name();
+                if let Some(existing) = lobbies.iter_mut().find(|l| l.lobby_id == game.lobby) {
+                    existing.friend_names.push(name);
+                } else {
+                    lobbies.push(FriendLobby {
+                        lobby_id: game.lobby,
+                        friend_names: vec![name],
+                    });
+                }
+            }
+        }
+        for lobby in &mut lobbies {
+            lobby.friend_names.sort_by_key(|n| n.to_lowercase());
+        }
+        lobbies.sort_by_key(|l| {
+            l.friend_names
+                .first()
+                .map(|n| n.to_lowercase())
+                .unwrap_or_default()
+        });
+        lobbies
+    }
+
+    pub(crate) fn online_friends(&self) -> Vec<OnlineFriend> {
+        let my_app = self.client.utils().app_id();
+        let friends = self.client.friends();
+        let mut list: Vec<OnlineFriend> = friends
+            .get_friends(FriendFlags::IMMEDIATE)
+            .into_iter()
+            .filter(|f| f.state() != FriendState::Offline)
+            .map(|f| {
+                let in_noita = f.game_played().is_some_and(|g| g.game.app_id() == my_app);
+                OnlineFriend {
+                    id: f.id(),
+                    name: f.name(),
+                    in_noita,
+                }
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            b.in_noita
+                .cmp(&a.in_noita)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        list
+    }
+
+    pub(crate) fn invite_friend_to_lobby(&self, friend_id: SteamId, lobby_id: LobbyId) {
+        let connect = format!("+connect_lobby {}", lobby_id.raw());
+        self.client
+            .friends()
+            .get_friend(friend_id)
+            .invite_user_to_game(&connect);
+    }
+
+    pub(crate) fn open_steam_invite_dialog(&self, lobby_id: LobbyId) {
+        self.client.friends().activate_invite_dialog(lobby_id);
     }
 
     pub fn get_user_name(&self, id: SteamId) -> String {

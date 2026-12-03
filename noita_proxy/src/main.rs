@@ -4,7 +4,7 @@ use eframe::{
     NativeOptions,
     egui::{IconData, ViewportBuilder},
 };
-use noita_proxy::{App, Args, connect_cli, host_cli, paths};
+use noita_proxy::{App, connect_cli, host_cli, parse_args_from_env, paths};
 use std::{
     backtrace, fs,
     fs::File,
@@ -87,7 +87,7 @@ async fn main() {
         error!("Backtrace: {}", trace);
     }));
 
-    let args: Args = argh::from_env();
+    let args = parse_args_from_env();
 
     info!("Launch command: {:?}", args.launch_cmd);
 

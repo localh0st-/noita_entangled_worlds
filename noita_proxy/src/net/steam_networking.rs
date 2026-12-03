@@ -714,6 +714,10 @@ impl SteamPeer {
                 SteamEvent::LobbyCreatedOrJoined(id) => {
                     info!("Lobby ready");
                     self.inner.lock().unwrap().lobby_id = Some(id);
+                    let connect = format!("+connect_lobby {}", id.raw());
+                    self.client
+                        .friends()
+                        .set_rich_presence("connect", Some(&connect));
                     if !self.is_host {
                         let host_id = self.client.matchmaking().lobby_owner(id);
                         self.inner.lock().unwrap().host_id = host_id;
@@ -895,6 +899,7 @@ fn make_callbacks(
 
 impl Drop for SteamPeer {
     fn drop(&mut self) {
+        self.client.friends().clear_rich_presence();
         if let Some(lobby) = self.lobby_id() {
             self.client.matchmaking().leave_lobby(lobby);
         }

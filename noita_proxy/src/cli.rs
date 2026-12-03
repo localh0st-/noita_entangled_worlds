@@ -75,6 +75,39 @@ impl FromArgValue for LobbyCode {
     }
 }
 
+pub fn parse_args_from_env() -> Args {
+    let raw_args: Vec<String> = std::env::args().collect();
+    let mut filtered: Vec<String> = Vec::with_capacity(raw_args.len());
+    let mut steam_connect_lobby: Option<u64> = None;
+    let mut i = 1;
+    while i < raw_args.len() {
+        if raw_args[i] == "+connect_lobby" && i + 1 < raw_args.len() {
+            if let Ok(id) = raw_args[i + 1].parse::<u64>() {
+                steam_connect_lobby = Some(id);
+            }
+            i += 2;
+        } else {
+            filtered.push(raw_args[i].clone());
+            i += 1;
+        }
+    }
+    let arg_refs: Vec<&str> = filtered.iter().map(String::as_str).collect();
+    let cmd = raw_args.first().map(String::as_str).unwrap_or("noita_proxy");
+    let mut args = Args::from_args(&[cmd], &arg_refs).unwrap_or_else(|e| {
+        eprintln!("{}", e.output);
+        exit(if e.status.is_ok() { 0 } else { 1 });
+    });
+    if args.auto_connect_to.is_none()
+        && let Some(raw_id) = steam_connect_lobby
+    {
+        args.auto_connect_to = Some(LobbyCode {
+            kind: LobbyKind::Steam,
+            code: steamworks::LobbyId::from_raw(raw_id),
+        });
+    }
+    args
+}
+
 fn cli_setup(
     args: Args,
 ) -> (
