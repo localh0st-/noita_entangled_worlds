@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fmt::Display,
     fs, mem,
     net::SocketAddr,
@@ -192,7 +192,7 @@ pub struct App {
     show_invite_friends: bool,
     show_all_online_friends: bool,
     invite_filter: String,
-    invited_friends: HashSet<SteamId>,
+    invited_friends: HashMap<SteamId, Instant>,
     pending_steam_invite: Option<LobbyId>,
     cached_friend_lobbies: Vec<steam_helper::FriendLobby>,
     friend_lobbies_refreshed: Option<Instant>,
@@ -333,7 +333,7 @@ impl App {
             show_invite_friends: false,
             show_all_online_friends: false,
             invite_filter: String::new(),
-            invited_friends: HashSet::new(),
+            invited_friends: HashMap::new(),
             pending_steam_invite: None,
             cached_friend_lobbies: Vec::new(),
             friend_lobbies_refreshed: None,
@@ -2100,15 +2100,22 @@ impl App {
                                     ui.with_layout(
                                         Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            let invited = self.invited_friends.contains(&f.id);
-                                            if invited {
+                                            const INVITE_COOLDOWN_SECS: u64 = 5;
+                                            let cooldown = self
+                                                .invited_friends
+                                                .get(&f.id)
+                                                .map(|t| t.elapsed().as_secs())
+                                                .filter(|&s| s < INVITE_COOLDOWN_SECS)
+                                                .map(|s| INVITE_COOLDOWN_SECS - s);
+                                            if let Some(secs) = cooldown {
+                                                let lbl = format!("Invited ({secs}s)");
                                                 ui.colored_label(
                                                     Color32::from_rgb(110, 215, 120),
-                                                    "Invited",
+                                                    lbl,
                                                 );
                                             } else if ui.button("Invite").clicked() {
                                                 steam_state.invite_friend_to_lobby(f.id, lobby_id);
-                                                self.invited_friends.insert(f.id);
+                                                self.invited_friends.insert(f.id, Instant::now());
                                                 let recent =
                                                     &mut self.app_saved_state.recent_noita_friends;
                                                 let raw_id = f.id.raw();

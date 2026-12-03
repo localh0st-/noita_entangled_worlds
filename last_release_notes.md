@@ -1,9 +1,10 @@
-## Noita Entangled Worlds v1.6.29
+## Noita Entangled Worlds v1.6.30
 
-Smooth native Steam-rich Invite Friends UI & improved Friends' Lobbies:
+Smooth native Steam-rich Invite Friends UI, 5s invite resend cooldown, and improved Friends' Lobbies:
 
 - **Smooth native Steam-rich Invite Friends list** (replaces laggy Steam Overlay dialog):
   - Renders real 32×32 **Steam avatars** (lazy-loaded once and GPU-cached), Steam status colors, and rich subtitles (`Playing Noita`, `Playing Noita · In a lobby`, `Online · Played Noita recently`, `Away`, `Snooze`, `Busy`) with 1-click native Steam invites.
+  - **5-second invite resend cooldown**: shows a live **`Invited (5s)`** countdown after inviting someone, then re-enables **Invite** so you can resend if they missed it without spam.
   - Defaults to showing only online friends currently running Noita / `noita_proxy` or played with recently (Steam `coplay` + remembered co-op teammates in `proxy_settings.ron`), with a **"Show all online friends"** toggle and search box.
   - Caches Steam friend & lobby queries (2–3s TTL + **Refresh** button) so scrolling and typing stay silky smooth.
 - **Always-visible, scrollable Friends in lobbies**:
