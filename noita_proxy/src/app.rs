@@ -884,92 +884,92 @@ impl App {
                 ScrollArea::vertical()
                     .id_salt("steam_connect_scroll")
                     .show(ui, |ui| {
-                    if ui.button(tr("connect_steam_create")).clicked() {
-                        self.set_settings();
-                        self.start_steam_host();
-                    }
-                    ui.checkbox(
-                        &mut self.app_saved_state.public_lobby,
-                        tr("Make-lobby-public"),
-                    );
-                    ui.checkbox(&mut self.app_saved_state.allow_friends, "Allow friends");
-                    if ui.button(tr("connect_steam_connect")).clicked() {
-                        let id = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
-                        match id {
-                            Some(id) => {
-                                self.set_settings();
-                                self.connect_to_steam_lobby(id);
-                            }
-                            None => self.notify_error(if self.clipboard.is_none() {
-                                "no clipboard"
-                            } else {
-                                "clipboard failed"
-                            }),
-                        }
-                    }
-                    if ui.button(tr("Open-lobby-list")).clicked() {
-                        self.show_lobby_list = true;
-                    }
-
-                    let mut join_friend_lobby = None;
-                    if let Ok(steam_state) = &self.steam_state {
-                        let need_refresh = self
-                            .friend_lobbies_refreshed
-                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
-                        if need_refresh {
-                            self.cached_friend_lobbies = steam_state.friend_lobbies();
-                            self.friend_lobbies_refreshed = Some(Instant::now());
-                        }
-                        ui.add_space(6.0);
-                        if self.cached_friend_lobbies.is_empty() {
-                            ui.small(
-                                RichText::new("Friends in lobbies: none")
-                                    .color(Color32::GRAY),
-                            );
-                        } else {
-                            ui.small(
-                                RichText::new("Friends in lobbies")
-                                    .color(Color32::from_rgb(130, 215, 255)),
-                            );
-                            for fl in &self.cached_friend_lobbies {
-                                let info = steam_state.lobby_info(fl.lobby_id);
-                                if info.is_noita_online {
-                                    continue;
-                                }
-                                let version_ok =
-                                    info.version.is_none_or(|v| v == Version::current());
-                                ui.horizontal(|ui| {
-                                    let names = fl.friend_names.join(", ");
-                                    ui.label(names);
-                                    ui.with_layout(
-                                        Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.add_enabled_ui(version_ok, |ui| {
-                                                if ui.small_button(tr("Join")).clicked() {
-                                                    join_friend_lobby = Some(fl.lobby_id);
-                                                }
-                                            });
-                                        },
-                                    );
-                                });
-                            }
-                        }
-                    }
-                    if let Some(lobby) = join_friend_lobby {
-                        self.set_settings();
-                        self.start_steam_connect(lobby);
-                    }
-
-                    if cfg!(target_os = "linux") {
-                        ui.add_space(15.0);
-                        ui.label(tr("connect_steam_workaround_label"));
-                        ui.text_edit_singleline(&mut self.lobby_id_field);
-                        if ui.button(tr("connect_steam_connect_2")).clicked() {
+                        if ui.button(tr("connect_steam_create")).clicked() {
                             self.set_settings();
-                            self.connect_to_steam_lobby(self.lobby_id_field.clone());
+                            self.start_steam_host();
                         }
-                    }
-                });
+                        ui.checkbox(
+                            &mut self.app_saved_state.public_lobby,
+                            tr("Make-lobby-public"),
+                        );
+                        ui.checkbox(&mut self.app_saved_state.allow_friends, "Allow friends");
+                        if ui.button(tr("connect_steam_connect")).clicked() {
+                            let id = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
+                            match id {
+                                Some(id) => {
+                                    self.set_settings();
+                                    self.connect_to_steam_lobby(id);
+                                }
+                                None => self.notify_error(if self.clipboard.is_none() {
+                                    "no clipboard"
+                                } else {
+                                    "clipboard failed"
+                                }),
+                            }
+                        }
+                        if ui.button(tr("Open-lobby-list")).clicked() {
+                            self.show_lobby_list = true;
+                        }
+
+                        let mut join_friend_lobby = None;
+                        if let Ok(steam_state) = &self.steam_state {
+                            let need_refresh = self
+                                .friend_lobbies_refreshed
+                                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                            if need_refresh {
+                                self.cached_friend_lobbies = steam_state.friend_lobbies();
+                                self.friend_lobbies_refreshed = Some(Instant::now());
+                            }
+                            ui.add_space(6.0);
+                            if self.cached_friend_lobbies.is_empty() {
+                                ui.small(
+                                    RichText::new("Friends in lobbies: none")
+                                        .color(Color32::GRAY),
+                                );
+                            } else {
+                                ui.small(
+                                    RichText::new("Friends in lobbies")
+                                        .color(Color32::from_rgb(130, 215, 255)),
+                                );
+                                for fl in &self.cached_friend_lobbies {
+                                    let info = steam_state.lobby_info(fl.lobby_id);
+                                    if info.is_noita_online {
+                                        continue;
+                                    }
+                                    let version_ok =
+                                        info.version.is_none_or(|v| v == Version::current());
+                                    ui.horizontal(|ui| {
+                                        let names = fl.friend_names.join(", ");
+                                        ui.label(names);
+                                        ui.with_layout(
+                                            Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.add_enabled_ui(version_ok, |ui| {
+                                                    if ui.small_button(tr("Join")).clicked() {
+                                                        join_friend_lobby = Some(fl.lobby_id);
+                                                    }
+                                                });
+                                            },
+                                        );
+                                    });
+                                }
+                            }
+                        }
+                        if let Some(lobby) = join_friend_lobby {
+                            self.set_settings();
+                            self.start_steam_connect(lobby);
+                        }
+
+                        if cfg!(target_os = "linux") {
+                            ui.add_space(15.0);
+                            ui.label(tr("connect_steam_workaround_label"));
+                            ui.text_edit_singleline(&mut self.lobby_id_field);
+                            if ui.button(tr("connect_steam_connect_2")).clicked() {
+                                self.set_settings();
+                                self.connect_to_steam_lobby(self.lobby_id_field.clone());
+                            }
+                        }
+                    });
             }
             Err(err) => {
                 ui.label(format!("Could not init steam networking: {err}"));
