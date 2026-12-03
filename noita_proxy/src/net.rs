@@ -858,11 +858,15 @@ impl NetManager {
                         "Kicking {id}: our reliable messages to them have been backed up for too long"
                     );
                     self.kick_list.lock().unwrap().push(id);
-                } else {
+                } else if id == self.peer.host_id() {
                     error!(
-                        "Leaving the lobby: our reliable messages to {id} have been backed up for too long"
+                        "Leaving the lobby: our reliable messages to host {id} have been backed up for too long"
                     );
                     self.back_out.store(true, Ordering::Relaxed);
+                } else {
+                    warn!(
+                        "Reliable messages to peer {id} stalled; staying in lobby while peer reconnects"
+                    );
                 }
             }
             omni::OmniNetworkEvent::Message { src, data } => {
@@ -952,14 +956,26 @@ impl NetManager {
                 self.player_run_status.lock().unwrap().insert(src, status);
             }
             NetMsg::StartGame { settings, init } => {
+                let same_active_run = {
+                    let prev = self.settings.lock().unwrap();
+                    let same_world =
+                        prev.seed == settings.seed && prev.world_num == settings.world_num;
+                    init && state.ms.is_some() && same_world
+                };
                 *self.settings.lock().unwrap() = settings;
                 info!("Settings updated");
                 self.accept_local.store(true, Ordering::SeqCst);
-                state.world.reset();
-                state.des.reset();
-                state.flags.clear();
-                if !init {
-                    self.reset_map.store(true, Ordering::Relaxed);
+                if same_active_run {
+                    info!(
+                        "Skipping world/DES reset on mid-run reconnect (seed & world_num unchanged)"
+                    );
+                } else {
+                    state.world.reset();
+                    state.des.reset();
+                    state.flags.clear();
+                    if !init {
+                        self.reset_map.store(true, Ordering::Relaxed);
+                    }
                 }
             }
             NetMsg::ModRaw { data } => {
@@ -1161,6 +1177,9 @@ impl NetManager {
         info!("Chosen nickname: {}", self.init_settings.my_nickname);
         state.try_ws_write_option("name", self.init_settings.my_nickname.as_str());
         state.try_ws_write_option("world_num", settings.world_num as u32);
+        let seed_str = settings.seed.to_string();
+        state.try_ws_write_option("proxy_seed", seed_str.as_str());
+        state.try_ws_write_option("use_constant_seed", settings.use_constant_seed);
         let mode = settings.game_mode.unwrap_or(def.game_mode);
         state.try_ws_write_option(
             "friendly_fire",

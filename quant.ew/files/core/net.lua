@@ -14,6 +14,7 @@ net._rpc_inner = {
 }
 net.rpc = {}
 net.connect_failed = false
+net.disconnected = false
 
 local rpc_inner = net._rpc_inner
 
@@ -171,14 +172,30 @@ local function handle_message(msg)
 end
 
 function net.update()
+    if net.disconnected then
+        return
+    end
     while true do
-        local msg = ewext.netmanager_recv()
+        local ok, msg = pcall(ewext.netmanager_recv)
+        if not ok then
+            net.disconnected = true
+            print("Lost connection to noita_proxy: " .. tostring(msg))
+            GamePrintImportant("Disconnected from proxy", "Check the noita_proxy window to reconnect")
+            GamePrint("Lost connection to noita_proxy - check proxy window")
+            return
+        end
         if msg == nil then
             break
         end
         handle_message(msg)
     end
-    ewext.netmanager_flush()
+    local ok, err = pcall(ewext.netmanager_flush)
+    if not ok then
+        net.disconnected = true
+        print("Lost connection to noita_proxy on flush: " .. tostring(err))
+        GamePrintImportant("Disconnected from proxy", "Check the noita_proxy window to reconnect")
+        GamePrint("Lost connection to noita_proxy - check proxy window")
+    end
 end
 
 function net.init()
@@ -200,15 +217,27 @@ local DEST_FLAGS = 0
 local MOD_RELIABLE = 4 -- 0b101
 
 function net.send_internal(msg, dest, reliable)
+    if net.disconnected then
+        return
+    end
     if reliable then
         dest = dest + MOD_RELIABLE
     end
-    ewext.netmanager_send(string.char(dest) .. msg)
+    local ok = pcall(ewext.netmanager_send, string.char(dest) .. msg)
+    if not ok then
+        net.disconnected = true
+    end
 end
 
 function net.send_flags(flags)
+    if net.disconnected then
+        return
+    end
     local dest = DEST_FLAGS + MOD_RELIABLE
-    ewext.netmanager_send(string.char(dest) .. flags)
+    local ok = pcall(ewext.netmanager_send, string.char(dest) .. flags)
+    if not ok then
+        net.disconnected = true
+    end
 end
 
 function net.send(key, value, reliable)
@@ -236,7 +265,13 @@ function net.proxy_send(key, value)
 end
 
 function net.proxy_bin_send(key, value)
-    ewext.netmanager_send(string.char(DEST_PROXY_BIN, key) .. value)
+    if net.disconnected then
+        return
+    end
+    local ok = pcall(ewext.netmanager_send, string.char(DEST_PROXY_BIN, key) .. value)
+    if not ok then
+        net.disconnected = true
+    end
 end
 
 function net.proxy_notify_game_over()

@@ -1,3 +1,5 @@
+local player_backup = dofile_once("mods/quant.ew/files/system/player_backup/player_backup.lua")
+
 local module = {}
 
 local gui = nil
@@ -12,12 +14,15 @@ local function render_hud()
     end
 
     local peers = {}
-    for peer_id, data in pairs(ctx.players) do
-        if peer_id ~= ctx.my_id and data ~= nil then
-            peers[#peers + 1] = peer_id
+    if enabled then
+        for peer_id, data in pairs(ctx.players) do
+            if peer_id ~= ctx.my_id and data ~= nil then
+                peers[#peers + 1] = peer_id
+            end
         end
     end
-    if #peers == 0 then
+    local show_hm_warp = player_backup.can_warp_to_hm()
+    if #peers == 0 and not show_hm_warp then
         if gui ~= nil then
             GuiStartFrame(gui)
         end
@@ -31,9 +36,19 @@ local function render_hud()
     GuiStartFrame(gui)
     GuiZSet(gui, 12)
 
-    local _, screen_h = GuiGetScreenDimensions(gui)
+    local screen_w, screen_h = GuiGetScreenDimensions(gui)
     local row_h = 11
-    local start_y = screen_h - 14 - (#peers * row_h)
+    local margin_x = 8
+    local start_y = screen_h - 26 - (#peers * row_h)
+
+    if show_hm_warp then
+        local btn_text = "[Warp to HM]"
+        local bw = GuiGetTextDimensions(gui, btn_text)
+        GuiColorSetForNextWidget(gui, 0.55, 0.9, 1.0, 0.95)
+        if GuiButton(gui, 74201, screen_w - margin_x - bw, start_y - 13, btn_text) then
+            player_backup.warp_to_recent_hm("Warped to ")
+        end
+    end
 
     for idx = 1, #peers do
         local peer_id = peers[idx]
@@ -86,8 +101,9 @@ local function render_hud()
 
         local y = start_y + (idx - 1) * row_h
         local line = name .. ": " .. status_text .. dist_str
+        local tw = GuiGetTextDimensions(gui, line)
         GuiColorSetForNextWidget(gui, r, g, b, 0.92)
-        GuiText(gui, 8, y, line)
+        GuiText(gui, screen_w - margin_x - tw, y, line)
     end
 end
 
@@ -98,7 +114,7 @@ function module.on_world_update()
         local v = ModSettingGet("quant.ew.teammate_hud")
         enabled = (v == nil) or (v == true)
     end
-    if not enabled or ctx.run_ended then
+    if ctx.run_ended or (not enabled and not ctx.proxy_opt.allow_hm_warp) then
         if gui ~= nil then
             GuiStartFrame(gui)
         end

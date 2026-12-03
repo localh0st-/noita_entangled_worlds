@@ -13,8 +13,8 @@ use steamworks::{
     CallbackHandle, ClientManager, LobbyChatUpdate, LobbyId, LobbyType, SteamError, SteamId,
     networking_sockets::{ListenSocket, NetPollGroup},
     networking_types::{
-        ListenSocketEvent, NetConnectionRealTimeInfo, NetworkingConnectionState,
-        NetworkingIdentity, SendFlags,
+        ListenSocketEvent, NetConnectionRealTimeInfo, NetworkingConfigEntry,
+        NetworkingConfigValue, NetworkingConnectionState, NetworkingIdentity, SendFlags,
     },
 };
 use tangled::{PeerState, Reliability};
@@ -122,9 +122,19 @@ pub struct ConnectionStatusReport {
     pub per_peer_statuses: Vec<PerPeerStatusEntry>,
 }
 
-/// How long a peer's backlog may stay non-empty before we give up on the peer.
+/// How long a peer's backlog may go without sending a single message before we
+/// consider the connection stalled.
 const SEND_BACKLOG_TIMEOUT: Duration = Duration::from_secs(30);
 const SEND_BACKLOG_REPORT_INTERVAL: Duration = Duration::from_secs(5);
+
+fn p2p_socket_options() -> Vec<NetworkingConfigEntry> {
+    vec![
+        NetworkingConfigEntry::new_int32(NetworkingConfigValue::SendBufferSize, 4 * 1024 * 1024),
+        NetworkingConfigEntry::new_int32(NetworkingConfigValue::SendRateMin, 512 * 1024),
+        NetworkingConfigEntry::new_int32(NetworkingConfigValue::SendRateMax, 4 * 1024 * 1024),
+        NetworkingConfigEntry::new_int32(NetworkingConfigValue::TimeoutConnected, 45_000),
+    ]
+}
 
 /// Reliable messages Steam refused with `LimitExceeded`, held in order until it has room.
 struct SendBacklog {
@@ -134,6 +144,8 @@ struct SendBacklog {
     peak_bytes: usize,
     /// Time of the first refusal.
     since: Instant,
+    /// Last time at least one queued message was accepted by Steam.
+    last_progress: Instant,
     last_report: Instant,
     last_error: Option<SteamError>,
 }
@@ -152,6 +164,7 @@ impl SendBacklog {
             peak_messages: 0,
             peak_bytes: 0,
             since: now,
+            last_progress: now,
             last_report: now,
             last_error: Some(SteamError::LimitExceeded),
         };
@@ -166,13 +179,15 @@ impl SendBacklog {
         self.peak_bytes = self.peak_bytes.max(self.bytes);
     }
 
-    /// Sends oldest first, stopping at the first refusal. Only an empty backlog
-    /// resets the timeout.
+    /// Sends oldest first, stopping at the first refusal. Any forward progress
+    /// refreshes `last_progress` so sustained high-throughput traffic does not
+    /// trigger false disconnects.
     fn drain(
         &mut self,
         now: Instant,
         mut send: impl FnMut(&[u8]) -> Result<(), SteamError>,
     ) -> BacklogState {
+        let mut sent_any = false;
         while let Some(msg) = self.messages.front() {
             let len = msg.len();
             if let Err(err) = send(msg) {
@@ -181,10 +196,14 @@ impl SendBacklog {
             }
             self.messages.pop_front();
             self.bytes -= len;
+            sent_any = true;
+        }
+        if sent_any {
+            self.last_progress = now;
         }
         if self.messages.is_empty() {
             BacklogState::Drained
-        } else if now.duration_since(self.since) >= SEND_BACKLOG_TIMEOUT {
+        } else if now.duration_since(self.last_progress) >= SEND_BACKLOG_TIMEOUT {
             BacklogState::Stuck
         } else {
             BacklogState::Waiting
@@ -219,7 +238,7 @@ impl Connections {
         let my_id = client.user().steam_id();
         let networking_sockets = client.networking_sockets();
         let listen_socket = networking_sockets
-            .create_listen_socket_p2p(0, None)
+            .create_listen_socket_p2p(0, p2p_socket_options())
             .expect("handle to be valid"); // Unclear in what cases this can fail.
         let poll_group = networking_sockets.create_poll_group().into();
         Connections {
@@ -389,7 +408,7 @@ impl Connections {
         } else {
             info!("Initiating connection to {:?}", peer);
             let connection = networking_sockets
-                .connect_p2p(peer_identity, 0, None)
+                .connect_p2p(peer_identity, 0, p2p_socket_options())
                 .expect("handle to be valid");
             connection.set_poll_group(&self.poll_group.lock().unwrap());
             self.peers
@@ -682,7 +701,12 @@ impl SteamPeer {
         }
         let mut returned_events = Vec::new();
         for peer in self.connections.drain_backlogs() {
-            returned_events.push(OmniNetworkEvent::SendBacklogStuck(peer.into()));
+            if !self.is_host && peer != self.host_id() {
+                warn!("Reconnecting stuck P2P link to non-host peer {:?}", peer);
+                self.connections.reconnect(peer);
+            } else {
+                returned_events.push(OmniNetworkEvent::SendBacklogStuck(peer.into()));
+            }
         }
         for event in self.events.try_iter() {
             match event {
@@ -873,5 +897,40 @@ impl Drop for SteamPeer {
         if let Some(lobby) = self.lobby_id() {
             self.client.matchmaking().leave_lobby(lobby);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backlog_making_progress_does_not_timeout() {
+        let t0 = Instant::now();
+        let mut backlog = SendBacklog::new(vec![1; 16], t0);
+        backlog.push(vec![2; 16]);
+
+        // After 20s, draining one message resets progress even if another message stays queued.
+        let t1 = t0 + Duration::from_secs(20);
+        let mut allowed = 1usize;
+        let state = backlog.drain(t1, |_| {
+            if allowed > 0 {
+                allowed -= 1;
+                Ok(())
+            } else {
+                Err(SteamError::LimitExceeded)
+            }
+        });
+        assert!(matches!(state, BacklogState::Waiting));
+
+        // 20s later (40s total since `since`, 20s since `last_progress`): still Waiting.
+        let t2 = t1 + Duration::from_secs(20);
+        let state = backlog.drain(t2, |_| Err(SteamError::LimitExceeded));
+        assert!(matches!(state, BacklogState::Waiting));
+
+        // 30s with zero progress from `last_progress` -> Stuck.
+        let t3 = t1 + SEND_BACKLOG_TIMEOUT;
+        let state = backlog.drain(t3, |_| Err(SteamError::LimitExceeded));
+        assert!(matches!(state, BacklogState::Stuck));
     }
 }

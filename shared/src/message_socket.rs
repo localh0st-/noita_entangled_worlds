@@ -40,7 +40,7 @@ pub struct MessageSocket<Inbound, Outbound> {
 
 impl<Inbound: DecodeOwned + Send + 'static, Outbound: Encode> MessageSocket<Inbound, Outbound> {
     pub fn new(socket: TcpStream) -> eyre::Result<Self> {
-        socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+        socket.set_write_timeout(Some(Duration::from_secs(30)))?;
         // The proxy sets this on its accepted sockets, but the ewext side (which
         // connects) never did - leaving Nagle enabled on the game -> proxy
         // direction, which is the one on the frame-critical path.
