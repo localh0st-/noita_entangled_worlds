@@ -28,7 +28,7 @@ const HM_GOLD_REVIVE_HINT: &str = "Drop a teammate's Heart Statue inside a Holy 
 
 const GLOBAL_TWWE_HINT: &str = "Off (default): proximity aura when standing next to a teammate with the perk. On: grants Tinker with Wands Everywhere globally to everyone.";
 
-const HM_WARP_HINT: &str = "Lets players warp to a teammate inside a Holy Mountain (via the Warp button in the player list, or automatically on fresh late join).";
+const HM_WARP_HINT: &str = "One-time catch-up warp for fresh late joiners at spawn to the team's most recent Holy Mountain (auto-warps on join, with a one-time spawn button fallback).";
 
 const PER_PLAYER_WANDS_HINT: &str = "Each player gets their own copy of world-spawned pedestal wands in the selected biomes. Holy Mountain shop wands stay shared, and dropped wands still sync normally.";
 

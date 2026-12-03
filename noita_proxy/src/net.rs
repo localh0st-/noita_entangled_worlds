@@ -270,7 +270,6 @@ pub struct NetManager {
     pub world_sync_preset_dirty: AtomicBool,
     pub last_backup_secs: AtomicU64,
     restore_backup_requested: AtomicBool,
-    pending_warp_peer: Mutex<Option<OmniPeerId>>,
     pub reset_map: AtomicBool,
     colors: Mutex<FxHashMap<u16, u32>>,
 }
@@ -284,10 +283,6 @@ impl NetManager {
 
     pub fn request_restore_backup(&self) {
         self.restore_backup_requested.store(true, Ordering::Relaxed);
-    }
-
-    pub fn request_warp_to_peer(&self, peer: OmniPeerId) {
-        *self.pending_warp_peer.lock().unwrap() = Some(peer);
     }
 
     pub fn new(peer: omni::PeerVariant, init: NetManagerInit, audio: AudioSettings) -> Arc<Self> {
@@ -333,7 +328,6 @@ impl NetManager {
             world_sync_preset_dirty: AtomicBool::new(false),
             last_backup_secs: AtomicU64::new(initial_backup_secs),
             restore_backup_requested: AtomicBool::new(false),
-            pending_warp_peer: Mutex::new(None),
             reset_map: AtomicBool::new(false),
             no_chunkmap_to_players: AtomicBool::new(true),
             no_chunkmap: AtomicBool::new(true),
@@ -644,9 +638,6 @@ impl NetManager {
                 && let Some(backup) = self.init_settings.save_state.load_player_backup()
             {
                 state.try_ms_write(&ws_encode_proxy("force_restore_backup", backup));
-            }
-            if let Some(peer) = self.pending_warp_peer.lock().unwrap().take() {
-                state.try_ms_write(&ws_encode_proxy("warp_to_peer", peer.as_hex()));
             }
 
             let flush_interval_ms =

@@ -1,22 +1,15 @@
-## Noita Entangled Worlds v1.6.23
+## Noita Entangled Worlds v1.6.24
 
-Disconnect resilience, auto crash recovery fixes, Holy Mountain late-join + in-game warp, and HUD layout polish:
+Safe Holy Mountain teleporting & fresh-joiner-only HM warp gating:
 
-- **Disconnect & Steam P2P stability fixes**:
-  - Raised Steam P2P socket `SendBufferSize` from 512 KB to 4 MB, `SendRateMin`/`Max` to 512 KB–4 MB/s, and `TimeoutConnected` to 45s.
-  - Fixed `SendBacklog::drain` falsely kicking/backing out players after 30s of sustained high-throughput traffic even while messages were actively draining (now tracks forward progress via `last_progress`), and non-host peer stalls on clients now reconnect just that P2P link instead of leaving the lobby.
-  - Mid-run P2P reconnects on the same seed/world no longer wipe live client world/DES/flag state.
-  - Raised loopback proxy↔Noita TCP write timeout from 10s to 30s, and stopped per-frame `Channel disconnected` stack-trace spam in `net.lua` (shows a single clean disconnect notice).
-  - Fixed stale component cache errors in `des_item_thrown` (`ewext`).
-- **Auto crash recovery fixes**:
-  - Backups now save and restore **both** quick-bar wands/items and the full spell inventory (`inventory_full`), match reliably via `proxy_seed` (no longer broken by `world_num` resetting on host proxy restart), retry up to frame 120 if spawn/seed isn't ready yet, auto-restore on `New Game` / older `Continue` / fresh-spawn resets with 3s of `PROTECTION_ALL`, and log recovery decisions to `logger.txt`.
-- **Holy Mountain late-join warp & in-game `[Warp to HM]` button**:
-  - Tracks and syncs the team's most recently visited Holy Mountain (anchored at the safe portal landing pool, persisted in run globals, synced to late joiners on spawn).
-  - Fresh late joiners auto-warp to a teammate in a Holy Mountain or the team's most recently visited Holy Mountain with 3s of `PROTECTION_ALL`.
-  - Added a clickable **`[Warp to HM]`** button directly inside Noita's HUD (no alt-tabbing to `noita_proxy`, 5s cooldown).
-- **Teammate Status HUD placement**:
-  - Moved the Teammate Status HUD (and `[Warp to HM]` button) to the **bottom-right** corner, right-aligned and clear of the bottom-left in-game event log.
-- Includes all `v1.6.22` / `v1.6.21` / `v1.6.19` changes (Wand/Item Radar ignoring teammates, per-player world wands, `host_world_priority` default `false`, and periodic dirty-chunk checkpointing).
+- **Fixed Holy Mountain warp (and crash backup restores) dropping players underground**:
+  - Warps now snap to each Holy Mountain's exact open-air portal arrival pool (`-678 + pw_offset, y1 + 149` for standard/Nightmare/NG+ HMs, `1914 + pw_offset, 13119` for the final HM before Kolmi) instead of raw biome coordinates that could land in brickwork or collapsed rubble.
+  - Added per-frame chunk-loading safe teleport (`start_safe_teleport` / `step_active_teleport`): aims the camera, pins player position and zeroes velocity every frame until `DoesWorldExistAt` stays true for 12 frames (with `PROTECTION_ALL`), then resolves open space via `FindFreePositionForBody` with a gentle upward float.
+- **Restricted Holy Mountain warp strictly to fresh late joiners**:
+  - One-time catch-up warp only for fresh joiners at surface spawn (`y < 250`, within 900 px of spawn) who haven't restored a crash backup or entered the run yet.
+  - The in-game `[Warp to HM]` fallback button only appears for eligible fresh joiners at spawn and disappears permanently once used or once you leave spawn.
+  - Removed the always-available `"Warp"` button from the `noita_proxy` player list so HM warp is never a mid-run teleport feature.
+- Includes all `v1.6.23` changes (Steam P2P disconnect stability, auto crash recovery fixes, and bottom-right Teammate Status HUD).
 
 ## Installation
 

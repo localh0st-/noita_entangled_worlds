@@ -2057,28 +2057,15 @@ fn show_player_list(ui: &mut Ui, netman: &mut NetManStopOnDrop) {
         let nicknames = netman.nicknames.lock().unwrap().clone();
         let minas = netman.minas.lock().unwrap().clone();
         let statuses = netman.player_run_status.lock().unwrap().clone();
-        let hm_warp = netman.settings.lock().unwrap().allow_hm_warp == Some(true);
-        let allow_hm_warp = hm_warp && netman.local_connected.load(Ordering::Relaxed);
         for peer in netman.peer.iter_peer_ids().clone() {
             let role = peer_role(peer, netman);
             let peer_str = peer.to_string().clone();
             let username = nicknames.get(&peer).unwrap_or(&peer_str);
             let mina = minas.get(&peer);
             let status = statuses.get(&peer);
-            let can_warp =
-                allow_hm_warp && peer != netman.peer.my_id() && status.is_some_and(|st| st.in_hm);
             ui.group(|ui| {
                 if let Some(img) = mina {
-                    display_with_labels(
-                        img.clone(),
-                        ui,
-                        username,
-                        &role,
-                        status,
-                        can_warp,
-                        netman,
-                        peer,
-                    )
+                    display_with_labels(img.clone(), ui, username, &role, status, netman, peer)
                 } else {
                     ui.label(username);
                     if let Some(st) = status {
@@ -2100,9 +2087,6 @@ fn show_player_list(ui: &mut Ui, netman: &mut NetManStopOnDrop) {
                             if ui.button("Mods").clicked() {
                                 netman.send(peer, &NetMsg::RequestMods, Reliability::Reliable);
                             }
-                            if can_warp && ui.button("Warp").clicked() {
-                                netman.request_warp_to_peer(peer);
-                            }
                         });
                     }
                     if let Some(st) = status {
@@ -2114,14 +2098,12 @@ fn show_player_list(ui: &mut Ui, netman: &mut NetManStopOnDrop) {
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn display_with_labels(
     img: RgbaImage,
     ui: &mut Ui,
     label_top: &str,
     label_bottom: &str,
     status: Option<&PlayerRunStatus>,
-    can_warp: bool,
     netman: &mut NetManStopOnDrop,
     peer: OmniPeerId,
 ) {
@@ -2142,9 +2124,6 @@ fn display_with_labels(
                         }
                         if ui.button("Mods").clicked() {
                             netman.send(peer, &NetMsg::RequestMods, Reliability::Reliable);
-                        }
-                        if can_warp && ui.button("Warp").clicked() {
-                            netman.request_warp_to_peer(peer);
                         }
                     });
                 }

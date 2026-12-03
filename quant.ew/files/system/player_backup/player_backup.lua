@@ -8,13 +8,19 @@ local module = {}
 local AUTOSAVE_INTERVAL_FRAMES = 60 * 20
 local MIN_SAVE_GAP_FRAMES = 60 * 5
 local HM_WARP_COOLDOWN_FRAMES = 60 * 5
+local TELEPORT_SETTLE_FRAMES = 12
+local TELEPORT_MAX_FRAMES = 150
 
 local restore_checked = false
 local late_join_checked = false
 local restored_on_start = false
 local hm_loaded_from_globals = false
+local has_left_spawn = false
+local used_late_join_hm_warp = false
+local spawn_flags_loaded = false
 local last_hm_pos = nil
 local last_hm_warp_frame = -HM_WARP_COOLDOWN_FRAMES
+local active_teleport = nil
 local autosave_seq = 0
 local last_save_frame = 0
 local last_perk_sig = ""
@@ -27,9 +33,190 @@ local function is_in_holy_mountain(x, y)
     return string.find(biome, "holymountain", 1, true) ~= nil
 end
 
+local function canonical_hm_pos(x, y)
+    if x == nil or y == nil then
+        return nil, nil
+    end
+    local map_w = BiomeMapGetSize()
+    local world_w = (map_w and map_w > 0 and map_w or 70) * 512
+    local pw = math.floor((x + world_w * 0.5) / world_w)
+    local pw_offset = pw * world_w
+    local local_x = x - pw_offset
+
+    local mode = (np ~= nil and np.GetGameModeNr ~= nil) and np.GetGameModeNr() or 0
+    local ng_plus = tonumber(SessionNumbersGetValue("NEW_GAME_PLUS_COUNT")) or 0
+    local hm_tops
+    if mode == 2 then
+        hm_tops = { 1198, 3758, 6318, 10414 }
+    elseif ng_plus > 0 then
+        hm_tops = { 1198, 2734, 6318, 10414 }
+    else
+        hm_tops = { 1198, 2734, 4782, 6318, 8366, 10414 }
+    end
+
+    if local_x >= -1024 and local_x <= 512 then
+        for _, y1 in ipairs(hm_tops) do
+            if y >= y1 and y <= y1 + 360 then
+                return pw_offset - 678, y1 + 149
+            end
+        end
+    end
+
+    -- Final Holy Mountain (Temple of the Art -> Laboratory)
+    if local_x >= 1536 and local_x <= 2726 and y >= 12798 and y <= 13312 then
+        return pw_offset + 1914, 13119
+    end
+
+    return nil, nil
+end
+
+local function set_player_camera(ent, x, y)
+    if EntityHasTag(ent, "polymorphed_cessation") then
+        return
+    end
+    local cam = EntityGetFirstComponentIncludingDisabled(ent, "PlatformShooterPlayerComponent")
+    if cam ~= nil then
+        ComponentSetValue2(cam, "mDesiredCameraPos", x, y)
+    end
+end
+
+local function set_player_velocity(ent, vx, vy)
+    local char_data = EntityGetFirstComponentIncludingDisabled(ent, "CharacterDataComponent")
+    if char_data ~= nil then
+        ComponentSetValue2(char_data, "mVelocity", vx, vy)
+    end
+end
+
+local function start_safe_teleport(ent, tx, ty)
+    if ent == nil or not EntityGetIsAlive(ent) or tx == nil or ty == nil then
+        return
+    end
+    set_player_camera(ent, tx, ty)
+    EntitySetTransform(ent, tx, ty)
+    set_player_velocity(ent, 0, 0)
+    local eff = GetGameEffectLoadTo(ent, "PROTECTION_ALL", true)
+    if eff ~= nil then
+        ComponentSetValue2(eff, "frames", 240)
+    end
+    active_teleport = {
+        x = tx,
+        y = ty,
+        start_frame = GameGetFrameNum(),
+        loaded_frames = 0,
+    }
+end
+
+local function step_active_teleport(frame)
+    if active_teleport == nil then
+        return
+    end
+    local ent = ctx.my_player and ctx.my_player.entity
+    if
+        ent == nil
+        or not EntityGetIsAlive(ent)
+        or ctx.my_player.currently_polymorphed
+        or EntityHasTag(ent, "ew_notplayer")
+        or EntityHasTag(ent, "heart_statue")
+    then
+        active_teleport = nil
+        return
+    end
+
+    local tp = active_teleport
+    local loaded = DoesWorldExistAt(tp.x - 32, tp.y - 32, tp.x + 32, tp.y + 32)
+    if loaded then
+        tp.loaded_frames = tp.loaded_frames + 1
+    else
+        tp.loaded_frames = 0
+    end
+
+    if tp.loaded_frames >= TELEPORT_SETTLE_FRAMES or (frame - tp.start_frame) >= TELEPORT_MAX_FRAMES then
+        local fx, fy = tp.x, tp.y
+        if loaded and FindFreePositionForBody ~= nil then
+            local cand_x, cand_y = FindFreePositionForBody(tp.x, tp.y, 0, 0, 12)
+            if
+                cand_x ~= nil
+                and cand_y ~= nil
+                and math.abs(cand_x - tp.x) <= 96
+                and math.abs(cand_y - tp.y) <= 96
+            then
+                fx, fy = cand_x, cand_y
+            end
+        end
+        EntitySetTransform(ent, fx, fy)
+        set_player_camera(ent, fx, fy)
+        set_player_velocity(ent, 0, -40)
+        active_teleport = nil
+    else
+        EntitySetTransform(ent, tp.x, tp.y)
+        set_player_camera(ent, tp.x, tp.y)
+        set_player_velocity(ent, 0, 0)
+    end
+end
+
+local function load_spawn_flags()
+    if spawn_flags_loaded then
+        return
+    end
+    spawn_flags_loaded = true
+    if GlobalsGetValue("ew_has_left_spawn", "0") == "1" then
+        has_left_spawn = true
+    end
+    if GlobalsGetValue("ew_late_join_warped", "0") == "1" then
+        used_late_join_hm_warp = true
+        has_left_spawn = true
+    end
+end
+
+local function mark_left_spawn()
+    if not has_left_spawn then
+        has_left_spawn = true
+        GlobalsSetValue("ew_has_left_spawn", "1")
+    end
+end
+
+local function mark_late_join_warped()
+    used_late_join_hm_warp = true
+    GlobalsSetValue("ew_late_join_warped", "1")
+    mark_left_spawn()
+end
+
+local function is_eligible_new_joiner()
+    load_spawn_flags()
+    if not ctx.proxy_opt.allow_hm_warp or ctx.run_ended then
+        return false
+    end
+    if restored_on_start or used_late_join_hm_warp or has_left_spawn then
+        return false
+    end
+    local ent = ctx.my_player and ctx.my_player.entity
+    if ent == nil or not EntityGetIsAlive(ent) then
+        return false
+    end
+    if
+        ctx.my_player.currently_polymorphed
+        or EntityHasTag(ent, "ew_notplayer")
+        or EntityHasTag(ent, "heart_statue")
+    then
+        return false
+    end
+    local mx, my = EntityGetTransform(ent)
+    if mx == nil or my == nil then
+        return false
+    end
+    if my >= 250 or math.abs(mx - 227) > 900 then
+        return false
+    end
+    return true
+end
+
 local function record_hm_local(x, y)
     if x == nil or y == nil or y <= 800 then
         return
+    end
+    local cx, cy = canonical_hm_pos(x, y)
+    if cx ~= nil and cy ~= nil then
+        x, y = cx, cy
     end
     last_hm_pos = { x = x, y = y }
     GlobalsSetValue("ew_last_hm_x", tostring(x))
@@ -59,43 +246,27 @@ function module.on_client_spawned(peer_id)
 end
 
 local function warp_local_to_coords(tx, ty, label)
-    if not ctx.proxy_opt.allow_hm_warp or ctx.run_ended then
+    if not is_eligible_new_joiner() then
         return false
     end
     local ent = ctx.my_player and ctx.my_player.entity
     if ent == nil or not EntityGetIsAlive(ent) then
         return false
     end
-    if
-        ctx.my_player.currently_polymorphed
-        or EntityHasTag(ent, "ew_notplayer")
-        or EntityHasTag(ent, "heart_statue")
-    then
-        return false
+    local cx, cy = canonical_hm_pos(tx, ty)
+    if cx ~= nil and cy ~= nil then
+        tx, ty = cx, cy
     end
-    EntitySetTransform(ent, tx, ty - 4)
-    local eff = GetGameEffectLoadTo(ent, "PROTECTION_ALL", true)
-    if eff ~= nil then
-        ComponentSetValue2(eff, "frames", 180)
-    end
+    start_safe_teleport(ent, tx, ty)
     last_hm_warp_frame = GameGetFrameNum()
+    mark_late_join_warped()
     GamePrint(label)
     return true
 end
 
 local function warp_local_to_peer(peer_id, reason_prefix)
-    if not ctx.proxy_opt.allow_hm_warp or ctx.run_ended then
-        return false
-    end
-    local ent = ctx.my_player and ctx.my_player.entity
-    if ent == nil or not EntityGetIsAlive(ent) then
-        return false
-    end
-    if
-        ctx.my_player.currently_polymorphed
-        or EntityHasTag(ent, "ew_notplayer")
-        or EntityHasTag(ent, "heart_statue")
-    then
+    if not is_eligible_new_joiner() then
+        GamePrint("Holy Mountain warp is only available for fresh joiners at spawn")
         return false
     end
     local target = ctx.players[peer_id]
@@ -108,11 +279,16 @@ local function warp_local_to_peer(peer_id, reason_prefix)
         return false
     end
     local tx, ty = EntityGetTransform(target.entity)
-    if not is_in_holy_mountain(tx, ty) then
+    local cx, cy = canonical_hm_pos(tx, ty)
+    if cx == nil and not is_in_holy_mountain(tx, ty) then
         GamePrint("Cannot warp: " .. target.name .. " is not in a Holy Mountain")
         return false
     end
-    return warp_local_to_coords(tx, ty, (reason_prefix or "Warped to ") .. target.name .. " in Holy Mountain")
+    return warp_local_to_coords(
+        cx or tx,
+        cy or ty,
+        (reason_prefix or "Warped to ") .. target.name .. " in Holy Mountain"
+    )
 end
 
 local function find_teammate_in_hm()
@@ -123,8 +299,13 @@ local function find_teammate_in_hm()
                 and not EntityHasTag(data.entity, "heart_statue")
             then
                 local tx, ty = EntityGetTransform(data.entity)
-                if ty ~= nil and ty > 800 and is_in_holy_mountain(tx, ty) then
-                    return peer_id, tx, ty
+                if ty ~= nil and ty > 800 then
+                    local cx, cy = canonical_hm_pos(tx, ty)
+                    if cx ~= nil then
+                        return peer_id, cx, cy
+                    elseif is_in_holy_mountain(tx, ty) then
+                        return peer_id, tx, ty
+                    end
                 end
             end
         end
@@ -133,38 +314,23 @@ local function find_teammate_in_hm()
 end
 
 function module.can_warp_to_hm()
-    if not ctx.proxy_opt.allow_hm_warp or ctx.run_ended then
-        return false
-    end
     if GameGetFrameNum() - last_hm_warp_frame < HM_WARP_COOLDOWN_FRAMES then
         return false
     end
-    local ent = ctx.my_player and ctx.my_player.entity
-    if ent == nil or not EntityGetIsAlive(ent) then
+    if not is_eligible_new_joiner() then
         return false
     end
-    if
-        ctx.my_player.currently_polymorphed
-        or EntityHasTag(ent, "ew_notplayer")
-        or EntityHasTag(ent, "heart_statue")
-    then
-        return false
-    end
-    local mx, my = EntityGetTransform(ent)
-    if mx == nil or my == nil then
-        return false
-    end
-    local peer_id, tx, ty = find_teammate_in_hm()
+    local peer_id = find_teammate_in_hm()
     if peer_id ~= nil then
-        return math.abs(mx - tx) > 250 or math.abs(my - ty) > 150
+        return true
     end
-    if last_hm_pos ~= nil then
-        return math.abs(mx - last_hm_pos.x) > 400 or math.abs(my - last_hm_pos.y) > 200
-    end
-    return false
+    return last_hm_pos ~= nil
 end
 
 function module.warp_to_recent_hm(reason_prefix)
+    if not is_eligible_new_joiner() then
+        return false
+    end
     local peer_id = find_teammate_in_hm()
     if peer_id ~= nil then
         return warp_local_to_peer(peer_id, reason_prefix or "Warped to ")
@@ -277,13 +443,10 @@ local function restore_from_raw(raw, force)
 
     autosave_seq = math.max(autosave_seq, tonumber(snap.seq) or 0)
     GlobalsSetValue("ew_autosave_seq", tostring(autosave_seq))
+    mark_left_spawn()
 
     if snap.x ~= nil and snap.y ~= nil then
-        EntitySetTransform(ent, snap.x, snap.y)
-        local eff = GetGameEffectLoadTo(ent, "PROTECTION_ALL", true)
-        if eff ~= nil then
-            ComponentSetValue2(eff, "frames", 180)
-        end
+        start_safe_teleport(ent, snap.x, snap.y)
     end
 
     if snap.items ~= nil then
@@ -343,10 +506,15 @@ local function try_restore_backup()
         return false
     end
     restore_checked = true
+    load_spawn_flags()
     autosave_seq = tonumber(GlobalsGetValue("ew_autosave_seq", "0")) or 0
+    if autosave_seq > 0 then
+        mark_left_spawn()
+    end
     local restored = restore_from_raw(ctx.proxy_opt.player_backup, false)
     if restored then
         restored_on_start = true
+        mark_left_spawn()
     end
     return restored
 end
@@ -415,6 +583,7 @@ end
 
 function module.on_world_update()
     local frame = GameGetFrameNum()
+    step_active_teleport(frame)
     if not restore_checked then
         if frame >= 15 then
             local ent = ctx.my_player and ctx.my_player.entity
@@ -430,12 +599,13 @@ function module.on_world_update()
     if ctx.run_ended then
         return
     end
+    load_spawn_flags()
     if not hm_loaded_from_globals then
         hm_loaded_from_globals = true
         local gx = tonumber(GlobalsGetValue("ew_last_hm_x", ""))
         local gy = tonumber(GlobalsGetValue("ew_last_hm_y", ""))
         if gx ~= nil and gy ~= nil and gy > 800 and last_hm_pos == nil then
-            last_hm_pos = { x = gx, y = gy }
+            record_hm_local(gx, gy)
         end
     end
     if frame % 30 == 12 then
@@ -448,37 +618,46 @@ function module.on_world_update()
             and not EntityHasTag(ent, "heart_statue")
         then
             local px, py = EntityGetTransform(ent)
-            if py ~= nil and py > 800 and is_in_holy_mountain(px, py) then
-                if
-                    last_hm_pos == nil
-                    or math.abs(px - last_hm_pos.x) > 600
-                    or math.abs(py - last_hm_pos.y) > 250
-                then
-                    rpc.record_hm_visit(math.floor(px), math.floor(py))
+            if px ~= nil and py ~= nil then
+                if not has_left_spawn and (py >= 400 or math.abs(px - 227) > 900) then
+                    mark_left_spawn()
+                end
+                if py > 800 then
+                    local cx, cy = canonical_hm_pos(px, py)
+                    local rec_x, rec_y
+                    if cx ~= nil and cy ~= nil then
+                        rec_x, rec_y = cx, cy
+                    elseif
+                        is_in_holy_mountain(px, py)
+                        and not RaytraceSurfaces(px - 6, py - 6, px + 6, py + 6)
+                    then
+                        rec_x, rec_y = math.floor(px), math.floor(py)
+                    end
+                    if
+                        rec_x ~= nil
+                        and (
+                            last_hm_pos == nil
+                            or math.abs(rec_x - last_hm_pos.x) > 600
+                            or math.abs(rec_y - last_hm_pos.y) > 250
+                        )
+                    then
+                        rpc.record_hm_visit(rec_x, rec_y)
+                    end
                 end
             end
         end
     end
     if not late_join_checked and frame >= 90 and frame % 30 == 0 then
-        if not ctx.proxy_opt.allow_hm_warp or restored_on_start or autosave_seq ~= 0 then
+        if not is_eligible_new_joiner() then
             late_join_checked = true
-        else
-            local ent = ctx.my_player and ctx.my_player.entity
-            if ent ~= nil and EntityGetIsAlive(ent) then
-                local _, my = EntityGetTransform(ent)
-                if my ~= nil and my >= 100 then
-                    late_join_checked = true
-                elseif my ~= nil then
-                    if module.warp_to_recent_hm("Late-join warped to ") then
-                        late_join_checked = true
-                    elseif frame >= 420 then
-                        late_join_checked = true
-                    end
-                end
-            elseif frame >= 420 then
-                late_join_checked = true
-            end
+        elseif module.warp_to_recent_hm("Late-join warped to ") then
+            late_join_checked = true
+        elseif frame >= 420 then
+            late_join_checked = true
         end
+    end
+    if active_teleport ~= nil then
+        return
     end
     local ent = ctx.my_player and ctx.my_player.entity
     if ctx.proxy_opt.perma_death and ent ~= nil and EntityHasTag(ent, "ew_notplayer") then

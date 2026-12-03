@@ -18,6 +18,7 @@ pub struct PlayerRunStatus {
     pub orbs: u32,
     pub bosses: Vec<String>,
     pub perks: Vec<(String, u32)>,
+    #[allow(dead_code)]
     pub in_hm: bool,
 }
 
