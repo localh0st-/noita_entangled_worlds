@@ -14,7 +14,7 @@ use image::{DynamicImage::ImageRgba8, RgbaImage};
 use mod_manager::Modmanager;
 use self_update::SelfUpdateManager;
 use serde::{Deserialize, Serialize};
-use steamworks::{LobbyId, SteamAPIInitError, SteamId};
+use steamworks::{FriendState, LobbyId, SteamAPIInitError, SteamId};
 use tangled::{Peer, Reliability};
 use tokio::time;
 use tracing::{error, info, warn};
@@ -129,6 +129,8 @@ pub struct AppSavedState {
     pub world_sync_preset: WorldSyncPerfPreset,
     #[serde(default)]
     pub show_live_diag_bar: bool,
+    #[serde(default)]
+    pub recent_noita_friends: Vec<u64>,
 }
 
 impl Default for AppSavedState {
@@ -150,6 +152,7 @@ impl Default for AppSavedState {
             settings_presets: Vec::new(),
             world_sync_preset: WorldSyncPerfPreset::default(),
             show_live_diag_bar: false,
+            recent_noita_friends: Vec::new(),
         }
     }
 }
@@ -187,9 +190,15 @@ pub struct App {
     my_lobby_kind: LobbyKind,
     show_lobby_list: bool,
     show_invite_friends: bool,
+    show_all_online_friends: bool,
     invite_filter: String,
     invited_friends: HashSet<SteamId>,
     pending_steam_invite: Option<LobbyId>,
+    cached_friend_lobbies: Vec<steam_helper::FriendLobby>,
+    friend_lobbies_refreshed: Option<Instant>,
+    cached_online_friends: Vec<steam_helper::OnlineFriend>,
+    online_friends_refreshed: Option<Instant>,
+    steam_avatars: HashMap<SteamId, egui::TextureHandle>,
     map: ImageMap,
     refresh_timer: time::Instant,
     noitalog_number: usize,
@@ -322,9 +331,15 @@ impl App {
             my_lobby_kind,
             show_lobby_list: false,
             show_invite_friends: false,
+            show_all_online_friends: false,
             invite_filter: String::new(),
             invited_friends: HashSet::new(),
             pending_steam_invite: None,
+            cached_friend_lobbies: Vec::new(),
+            friend_lobbies_refreshed: None,
+            cached_online_friends: Vec::new(),
+            online_friends_refreshed: None,
+            steam_avatars: HashMap::new(),
             map: Default::default(),
             refresh_timer: time::Instant::now(),
             noitalog_number: 0,
@@ -422,6 +437,7 @@ impl App {
         self.show_invite_friends = false;
         self.invite_filter.clear();
         self.invited_friends.clear();
+        self.online_friends_refreshed = None;
         netman.set_world_sync_preset(self.app_saved_state.world_sync_preset);
         let handle = netman.clone().start(player_path);
         self.state = AppState::ConnectedLobby {
@@ -691,13 +707,20 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button(tr("Refresh")).clicked() {
                             steam_state.update_lobby_list(&mut self.refresh_timer);
+                            self.friend_lobbies_refreshed = None;
                         }
                     });
                     ScrollArea::vertical().show(ui, |ui| {
-                        let friend_lobbies = steam_state.friend_lobbies();
-                        if !friend_lobbies.is_empty() {
+                        let need_refresh = self
+                            .friend_lobbies_refreshed
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                        if need_refresh {
+                            self.cached_friend_lobbies = steam_state.friend_lobbies();
+                            self.friend_lobbies_refreshed = Some(Instant::now());
+                        }
+                        if !self.cached_friend_lobbies.is_empty() {
                             ui.colored_label(Color32::from_rgb(130, 215, 255), "Friends' Lobbies");
-                            for fl in &friend_lobbies {
+                            for fl in &self.cached_friend_lobbies {
                                 let info = steam_state.lobby_info(fl.lobby_id);
                                 if info.is_noita_online {
                                     continue;
@@ -858,76 +881,95 @@ impl App {
 
         match &self.steam_state {
             Ok(_) => {
-                if ui.button(tr("connect_steam_create")).clicked() {
-                    self.set_settings();
-                    self.start_steam_host();
-                }
-                ui.checkbox(
-                    &mut self.app_saved_state.public_lobby,
-                    tr("Make-lobby-public"),
-                );
-                ui.checkbox(&mut self.app_saved_state.allow_friends, "Allow friends");
-                if ui.button(tr("connect_steam_connect")).clicked() {
-                    let id = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
-                    match id {
-                        Some(id) => {
-                            self.set_settings();
-                            self.connect_to_steam_lobby(id);
-                        }
-                        None => self.notify_error(if self.clipboard.is_none() {
-                            "no clipboard"
-                        } else {
-                            "clipboard failed"
-                        }),
-                    }
-                }
-                if ui.button(tr("Open-lobby-list")).clicked() {
-                    self.show_lobby_list = true;
-                }
-
-                let mut join_friend_lobby = None;
-                if let Ok(steam_state) = &self.steam_state {
-                    let friend_lobbies = steam_state.friend_lobbies();
-                    if !friend_lobbies.is_empty() {
-                        ui.add_space(6.0);
-                        ui.small(
-                            RichText::new("Friends in lobbies")
-                                .color(Color32::from_rgb(130, 215, 255)),
-                        );
-                        for fl in &friend_lobbies {
-                            let info = steam_state.lobby_info(fl.lobby_id);
-                            if info.is_noita_online {
-                                continue;
-                            }
-                            let version_ok = info.version.is_none_or(|v| v == Version::current());
-                            ui.horizontal(|ui| {
-                                let names = fl.friend_names.join(", ");
-                                ui.label(names);
-                                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.add_enabled_ui(version_ok, |ui| {
-                                        if ui.small_button(tr("Join")).clicked() {
-                                            join_friend_lobby = Some(fl.lobby_id);
-                                        }
-                                    });
-                                });
-                            });
-                        }
-                    }
-                }
-                if let Some(lobby) = join_friend_lobby {
-                    self.set_settings();
-                    self.start_steam_connect(lobby);
-                }
-
-                if cfg!(target_os = "linux") {
-                    ui.add_space(15.0);
-                    ui.label(tr("connect_steam_workaround_label"));
-                    ui.text_edit_singleline(&mut self.lobby_id_field);
-                    if ui.button(tr("connect_steam_connect_2")).clicked() {
+                ScrollArea::vertical()
+                    .id_salt("steam_connect_scroll")
+                    .show(ui, |ui| {
+                    if ui.button(tr("connect_steam_create")).clicked() {
                         self.set_settings();
-                        self.connect_to_steam_lobby(self.lobby_id_field.clone());
+                        self.start_steam_host();
                     }
-                }
+                    ui.checkbox(
+                        &mut self.app_saved_state.public_lobby,
+                        tr("Make-lobby-public"),
+                    );
+                    ui.checkbox(&mut self.app_saved_state.allow_friends, "Allow friends");
+                    if ui.button(tr("connect_steam_connect")).clicked() {
+                        let id = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
+                        match id {
+                            Some(id) => {
+                                self.set_settings();
+                                self.connect_to_steam_lobby(id);
+                            }
+                            None => self.notify_error(if self.clipboard.is_none() {
+                                "no clipboard"
+                            } else {
+                                "clipboard failed"
+                            }),
+                        }
+                    }
+                    if ui.button(tr("Open-lobby-list")).clicked() {
+                        self.show_lobby_list = true;
+                    }
+
+                    let mut join_friend_lobby = None;
+                    if let Ok(steam_state) = &self.steam_state {
+                        let need_refresh = self
+                            .friend_lobbies_refreshed
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                        if need_refresh {
+                            self.cached_friend_lobbies = steam_state.friend_lobbies();
+                            self.friend_lobbies_refreshed = Some(Instant::now());
+                        }
+                        ui.add_space(6.0);
+                        if self.cached_friend_lobbies.is_empty() {
+                            ui.small(
+                                RichText::new("Friends in lobbies: none")
+                                    .color(Color32::GRAY),
+                            );
+                        } else {
+                            ui.small(
+                                RichText::new("Friends in lobbies")
+                                    .color(Color32::from_rgb(130, 215, 255)),
+                            );
+                            for fl in &self.cached_friend_lobbies {
+                                let info = steam_state.lobby_info(fl.lobby_id);
+                                if info.is_noita_online {
+                                    continue;
+                                }
+                                let version_ok =
+                                    info.version.is_none_or(|v| v == Version::current());
+                                ui.horizontal(|ui| {
+                                    let names = fl.friend_names.join(", ");
+                                    ui.label(names);
+                                    ui.with_layout(
+                                        Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.add_enabled_ui(version_ok, |ui| {
+                                                if ui.small_button(tr("Join")).clicked() {
+                                                    join_friend_lobby = Some(fl.lobby_id);
+                                                }
+                                            });
+                                        },
+                                    );
+                                });
+                            }
+                        }
+                    }
+                    if let Some(lobby) = join_friend_lobby {
+                        self.set_settings();
+                        self.start_steam_connect(lobby);
+                    }
+
+                    if cfg!(target_os = "linux") {
+                        ui.add_space(15.0);
+                        ui.label(tr("connect_steam_workaround_label"));
+                        ui.text_edit_singleline(&mut self.lobby_id_field);
+                        if ui.button(tr("connect_steam_connect_2")).clicked() {
+                            self.set_settings();
+                            self.connect_to_steam_lobby(self.lobby_id_field.clone());
+                        }
+                    }
+                });
             }
             Err(err) => {
                 ui.label(format!("Could not init steam networking: {err}"));
@@ -1582,6 +1624,9 @@ impl App {
                                 }
                                 if ui.button("Invite Friends").clicked() {
                                     self.show_invite_friends = !self.show_invite_friends;
+                                    if self.show_invite_friends {
+                                        self.online_friends_refreshed = None;
+                                    }
                                 }
                             });
                         } else {
@@ -1944,10 +1989,33 @@ impl App {
             }
         });
         let current_lobby_id = netman.peer.lobby_id();
+        let steam_peers: Vec<u64> = if netman.peer.is_steam() {
+            let me = netman.peer.my_id();
+            netman
+                .peer
+                .iter_peer_ids()
+                .into_iter()
+                .filter(|p| *p != me)
+                .map(|p| p.0)
+                .collect()
+        } else {
+            Vec::new()
+        };
         goto_menu |= netman.back_out.load(Ordering::Relaxed);
         netman
             .enable_recorder
             .store(self.app_saved_state.record_all, Ordering::Relaxed);
+        if let Ok(steam_state) = &self.steam_state {
+            for raw_id in steam_peers {
+                if !self.app_saved_state.recent_noita_friends.contains(&raw_id) {
+                    self.app_saved_state.recent_noita_friends.push(raw_id);
+                    if self.app_saved_state.recent_noita_friends.len() > 64 {
+                        self.app_saved_state.recent_noita_friends.remove(0);
+                    }
+                    steam_state.mark_played_with(SteamId::from_raw(raw_id));
+                }
+            }
+        }
         if self.show_invite_friends
             && let Some(lobby_id) = current_lobby_id
             && let Ok(steam_state) = &self.steam_state
@@ -1955,46 +2023,121 @@ impl App {
             let mut open = self.show_invite_friends;
             Window::new("Invite Steam Friends")
                 .open(&mut open)
-                .default_width(300.0)
+                .default_width(340.0)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut self.invite_filter);
-                        if ui.button("Steam Overlay").clicked() {
-                            steam_state.open_steam_invite_dialog(lobby_id);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.invite_filter)
+                                .hint_text("Filter friends..."),
+                        );
+                        if ui.button("Refresh").clicked() {
+                            self.online_friends_refreshed = None;
                         }
                     });
+                    ui.checkbox(&mut self.show_all_online_friends, "Show all online friends");
                     ui.small("Friends with noita_proxy open join with 1 click.");
                     ui.separator();
+                    let need_refresh = self
+                        .online_friends_refreshed
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
+                    if need_refresh {
+                        self.cached_online_friends =
+                            steam_state.online_friends(&self.app_saved_state.recent_noita_friends);
+                        self.online_friends_refreshed = Some(Instant::now());
+                    }
                     let filter = self.invite_filter.trim().to_lowercase();
-                    let friends = steam_state.online_friends();
-                    ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    let show_all = self.show_all_online_friends || !filter.is_empty();
+                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         let mut shown = false;
-                        for f in friends {
+                        for f in &self.cached_online_friends {
+                            if !show_all && !f.in_noita && !f.played_noita_recently {
+                                continue;
+                            }
                             if !filter.is_empty() && !f.name.to_lowercase().contains(&filter) {
                                 continue;
                             }
                             shown = true;
-                            ui.horizontal(|ui| {
-                                ui.label(&f.name);
-                                if f.in_noita {
-                                    ui.colored_label(
-                                        Color32::from_rgb(110, 215, 120),
-                                        "(In Noita)",
-                                    );
-                                }
-                                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let invited = self.invited_friends.contains(&f.id);
-                                    if invited {
-                                        ui.small("Invited");
-                                    } else if ui.small_button("Invite").clicked() {
-                                        steam_state.invite_friend_to_lobby(f.id, lobby_id);
-                                        self.invited_friends.insert(f.id);
+                            if !self.steam_avatars.contains_key(&f.id)
+                                && let Some(rgba) = steam_state.friend_small_avatar(f.id)
+                                && rgba.len() == 32 * 32 * 4
+                            {
+                                let img = egui::ColorImage::from_rgba_unmultiplied([32, 32], &rgba);
+                                let tex = ctx.load_texture(
+                                    format!("steam_avatar_{}", f.id.raw()),
+                                    img,
+                                    TextureOptions::LINEAR,
+                                );
+                                self.steam_avatars.insert(f.id, tex);
+                            }
+                            let (status_color, status_text) = if f.in_noita {
+                                let sub = if f.in_lobby {
+                                    "Playing Noita · In a lobby"
+                                } else {
+                                    "Playing Noita"
+                                };
+                                (Color32::from_rgb(138, 224, 107), sub)
+                            } else {
+                                match f.state {
+                                    FriendState::Away => (Color32::from_rgb(229, 180, 84), "Away"),
+                                    FriendState::Snooze => {
+                                        (Color32::from_rgb(229, 180, 84), "Snooze")
                                     }
+                                    FriendState::Busy => (Color32::from_rgb(224, 120, 107), "Busy"),
+                                    _ => {
+                                        let sub = if f.played_noita_recently {
+                                            "Online · Played Noita recently"
+                                        } else {
+                                            "Online"
+                                        };
+                                        (Color32::from_rgb(107, 199, 255), sub)
+                                    }
+                                }
+                            };
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    if let Some(tex) = self.steam_avatars.get(&f.id) {
+                                        let img = egui::Image::new(tex);
+                                        ui.add(img.fit_to_exact_size(Vec2::splat(28.0)));
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.colored_label(status_color, &f.name);
+                                        ui.small(status_text);
+                                    });
+                                    ui.with_layout(
+                                        Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let invited = self.invited_friends.contains(&f.id);
+                                            if invited {
+                                                ui.colored_label(
+                                                    Color32::from_rgb(110, 215, 120),
+                                                    "Invited",
+                                                );
+                                            } else if ui.button("Invite").clicked() {
+                                                steam_state.invite_friend_to_lobby(f.id, lobby_id);
+                                                self.invited_friends.insert(f.id);
+                                                let raw_id = f.id.raw();
+                                                if !self
+                                                    .app_saved_state
+                                                    .recent_noita_friends
+                                                    .contains(&raw_id)
+                                                {
+                                                    self.app_saved_state
+                                                        .recent_noita_friends
+                                                        .push(raw_id);
+                                                }
+                                            }
+                                        },
+                                    );
                                 });
                             });
                         }
                         if !shown {
-                            ui.small("No matching online Steam friends.");
+                            let msg = if show_all {
+                                "No matching online Steam friends."
+                            } else {
+                                "No Noita or recent friends online. Search or check 'Show all online friends'."
+                            };
+                            ui.small(msg);
                         }
                     });
                 });

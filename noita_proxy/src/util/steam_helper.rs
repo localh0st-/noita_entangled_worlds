@@ -87,15 +87,20 @@ pub struct LobbyInfo {
     pub is_noita_online: bool,
 }
 
+#[derive(Clone)]
 pub struct FriendLobby {
     pub lobby_id: LobbyId,
     pub friend_names: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct OnlineFriend {
     pub id: SteamId,
     pub name: String,
+    pub state: FriendState,
     pub in_noita: bool,
+    pub in_lobby: bool,
+    pub played_noita_recently: bool,
 }
 
 pub struct SteamState {
@@ -188,7 +193,7 @@ impl SteamState {
         lobbies
     }
 
-    pub(crate) fn online_friends(&self) -> Vec<OnlineFriend> {
+    pub(crate) fn online_friends(&self, recent_ids: &[u64]) -> Vec<OnlineFriend> {
         let my_app = self.client.utils().app_id();
         let friends = self.client.friends();
         let mut list: Vec<OnlineFriend> = friends
@@ -196,20 +201,40 @@ impl SteamState {
             .into_iter()
             .filter(|f| f.state() != FriendState::Offline)
             .map(|f| {
-                let in_noita = f.game_played().is_some_and(|g| g.game.app_id() == my_app);
+                let id = f.id();
+                let game = f.game_played();
+                let in_noita = game.as_ref().is_some_and(|g| g.game.app_id() == my_app);
+                let in_lobby = in_noita && game.as_ref().is_some_and(|g| g.lobby.raw() != 0);
+                let played_noita_recently =
+                    f.coplay_game_played() == my_app || recent_ids.contains(&id.raw());
                 OnlineFriend {
-                    id: f.id(),
+                    id,
                     name: f.name(),
+                    state: f.state(),
                     in_noita,
+                    in_lobby,
+                    played_noita_recently,
                 }
             })
             .collect();
         list.sort_by(|a, b| {
             b.in_noita
                 .cmp(&a.in_noita)
+                .then_with(|| b.played_noita_recently.cmp(&a.played_noita_recently))
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         list
+    }
+
+    pub(crate) fn friend_small_avatar(&self, id: SteamId) -> Option<Vec<u8>> {
+        self.client.friends().get_friend(id).small_avatar()
+    }
+
+    pub(crate) fn mark_played_with(&self, friend_id: SteamId) {
+        self.client
+            .friends()
+            .get_friend(friend_id)
+            .set_played_with();
     }
 
     pub(crate) fn invite_friend_to_lobby(&self, friend_id: SteamId, lobby_id: LobbyId) {
@@ -218,10 +243,6 @@ impl SteamState {
             .friends()
             .get_friend(friend_id)
             .invite_user_to_game(&connect);
-    }
-
-    pub(crate) fn open_steam_invite_dialog(&self, lobby_id: LobbyId) {
-        self.client.friends().activate_invite_dialog(lobby_id);
     }
 
     pub fn get_user_name(&self, id: SteamId) -> String {

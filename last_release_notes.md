@@ -1,17 +1,14 @@
-## Noita Entangled Worlds v1.6.28
+## Noita Entangled Worlds v1.6.29
 
-Native Steam invites & automatic Friends' Lobbies discovery:
+Smooth native Steam-rich Invite Friends UI & improved Friends' Lobbies:
 
-- **Automatic Friends' Lobbies list**:
-  - Automatically detects Steam friends playing Noita in Entangled Worlds lobbies (works for **Friends-Only** and **Public** lobbies with zero lobby codes).
-  - Shows a **"Friends in lobbies"** 1-click **Join** list right on the main Steam Connect panel and a **"Friends' Lobbies"** section at the top of the Lobby List window.
-- **Native Steam Invites & Rich Presence**:
-  - Added an **"Invite Friends"** button next to **Copy lobby ID** inside Steam lobbies, opening a searchable online Steam friends list (`(In Noita)` friends pinned first) with 1-click native Steam invites and a **Steam Overlay** fallback button.
-  - Publishes Steam Rich Presence (`+connect_lobby <id>`) while in a lobby so friends see Steam's native **Join Game** option.
-- **1-click Steam Invite Accept (`GameLobbyJoinRequested`) & `+connect_lobby` CLI**:
-  - Accepting a Steam invite while `noita_proxy` is open automatically joins the lobby from the main menu (or shows a **Join Invited Lobby** banner if you're already in another lobby).
-  - Also supports Steam's `+connect_lobby <id>` launch argument.
-- Includes all `v1.6.27`–`v1.6.23` changes (`spawn_once` fix, early wand/HM crash backups + match UI, optional HM collapse hold, synced fungal shift banners, Teammate HUD customization, Chaos/Greed Die sync fixes, opt-in fresh-joiner HM warp, and Steam P2P stability).
+- **Smooth native Steam-rich Invite Friends list** (replaces laggy Steam Overlay dialog):
+  - Renders real 32×32 **Steam avatars** (lazy-loaded once and GPU-cached), Steam status colors, and rich subtitles (`Playing Noita`, `Playing Noita · In a lobby`, `Online · Played Noita recently`, `Away`, `Snooze`, `Busy`) with 1-click native Steam invites.
+  - Defaults to showing only online friends currently running Noita / `noita_proxy` or played with recently (Steam `coplay` + remembered co-op teammates in `proxy_settings.ron`), with a **"Show all online friends"** toggle and search box.
+  - Caches Steam friend & lobby queries (2–3s TTL + **Refresh** button) so scrolling and typing stay silky smooth.
+- **Always-visible, scrollable Friends in lobbies**:
+  - Wrapped the **Connect by Steam** panel in a `ScrollArea` so friends' lobbies never clip on smaller windows and displays a live `Friends in lobbies: none` indicator when empty.
+- Includes all `v1.6.28`–`v1.6.23` changes (native Steam invite accept & Rich Presence, `spawn_once` fix, early wand/HM crash backups + match UI, optional HM collapse hold, synced fungal shift banners, Teammate HUD customization, Chaos/Greed Die sync fixes, opt-in fresh-joiner HM warp, and Steam P2P stability).
 
 ## Installation
 
