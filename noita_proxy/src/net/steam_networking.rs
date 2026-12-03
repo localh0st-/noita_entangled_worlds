@@ -13,8 +13,8 @@ use steamworks::{
     CallbackHandle, ClientManager, LobbyChatUpdate, LobbyId, LobbyType, SteamError, SteamId,
     networking_sockets::{ListenSocket, NetPollGroup},
     networking_types::{
-        ListenSocketEvent, NetConnectionRealTimeInfo, NetworkingConfigEntry,
-        NetworkingConfigValue, NetworkingConnectionState, NetworkingIdentity, SendFlags,
+        ListenSocketEvent, NetConnectionRealTimeInfo, NetworkingConfigEntry, NetworkingConfigValue,
+        NetworkingConnectionState, NetworkingIdentity, SendFlags,
     },
 };
 use tangled::{PeerState, Reliability};
@@ -128,11 +128,12 @@ const SEND_BACKLOG_TIMEOUT: Duration = Duration::from_secs(30);
 const SEND_BACKLOG_REPORT_INTERVAL: Duration = Duration::from_secs(5);
 
 fn p2p_socket_options() -> Vec<NetworkingConfigEntry> {
+    let opt = NetworkingConfigEntry::new_int32;
     vec![
-        NetworkingConfigEntry::new_int32(NetworkingConfigValue::SendBufferSize, 4 * 1024 * 1024),
-        NetworkingConfigEntry::new_int32(NetworkingConfigValue::SendRateMin, 512 * 1024),
-        NetworkingConfigEntry::new_int32(NetworkingConfigValue::SendRateMax, 4 * 1024 * 1024),
-        NetworkingConfigEntry::new_int32(NetworkingConfigValue::TimeoutConnected, 45_000),
+        opt(NetworkingConfigValue::SendBufferSize, 4 * 1024 * 1024),
+        opt(NetworkingConfigValue::SendRateMin, 512 * 1024),
+        opt(NetworkingConfigValue::SendRateMax, 4 * 1024 * 1024),
+        opt(NetworkingConfigValue::TimeoutConnected, 45_000),
     ]
 }
 
