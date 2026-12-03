@@ -715,9 +715,8 @@ impl SteamPeer {
                     info!("Lobby ready");
                     self.inner.lock().unwrap().lobby_id = Some(id);
                     let connect = format!("+connect_lobby {}", id.raw());
-                    self.client
-                        .friends()
-                        .set_rich_presence("connect", Some(&connect));
+                    let friends = self.client.friends();
+                    friends.set_rich_presence("connect", Some(&connect));
                     if !self.is_host {
                         let host_id = self.client.matchmaking().lobby_owner(id);
                         self.inner.lock().unwrap().host_id = host_id;

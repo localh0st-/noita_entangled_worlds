@@ -702,10 +702,8 @@ impl App {
                                 if info.is_noita_online {
                                     continue;
                                 }
-                                let version_ok = info
-                                    .version
-                                    .map(|v| v == Version::current())
-                                    .unwrap_or(true);
+                                let version_ok =
+                                    info.version.is_none_or(|v| v == Version::current());
                                 ui.group(|ui| {
                                     ui.horizontal(|ui| {
                                         let label = if info.data.name.is_empty() {
@@ -901,23 +899,17 @@ impl App {
                             if info.is_noita_online {
                                 continue;
                             }
-                            let version_ok = info
-                                .version
-                                .map(|v| v == Version::current())
-                                .unwrap_or(true);
+                            let version_ok = info.version.is_none_or(|v| v == Version::current());
                             ui.horizontal(|ui| {
                                 let names = fl.friend_names.join(", ");
                                 ui.label(names);
-                                ui.with_layout(
-                                    Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.add_enabled_ui(version_ok, |ui| {
-                                            if ui.small_button(tr("Join")).clicked() {
-                                                join_friend_lobby = Some(fl.lobby_id);
-                                            }
-                                        });
-                                    },
-                                );
+                                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.add_enabled_ui(version_ok, |ui| {
+                                        if ui.small_button(tr("Join")).clicked() {
+                                            join_friend_lobby = Some(fl.lobby_id);
+                                        }
+                                    });
+                                });
                             });
                         }
                     }
@@ -1990,18 +1982,15 @@ impl App {
                                         "(In Noita)",
                                     );
                                 }
-                                ui.with_layout(
-                                    Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let invited = self.invited_friends.contains(&f.id);
-                                        if invited {
-                                            ui.small("Invited");
-                                        } else if ui.small_button("Invite").clicked() {
-                                            steam_state.invite_friend_to_lobby(f.id, lobby_id);
-                                            self.invited_friends.insert(f.id);
-                                        }
-                                    },
-                                );
+                                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let invited = self.invited_friends.contains(&f.id);
+                                    if invited {
+                                        ui.small("Invited");
+                                    } else if ui.small_button("Invite").clicked() {
+                                        steam_state.invite_friend_to_lobby(f.id, lobby_id);
+                                        self.invited_friends.insert(f.id);
+                                    }
+                                });
                             });
                         }
                         if !shown {

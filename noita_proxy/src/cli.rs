@@ -92,7 +92,7 @@ pub fn parse_args_from_env() -> Args {
         }
     }
     let arg_refs: Vec<&str> = filtered.iter().map(String::as_str).collect();
-    let cmd = raw_args.first().map(String::as_str).unwrap_or("noita_proxy");
+    let cmd = raw_args.first().map_or("noita_proxy", String::as_str);
     let mut args = Args::from_args(&[cmd], &arg_refs).unwrap_or_else(|e| {
         eprintln!("{}", e.output);
         exit(if e.status.is_ok() { 0 } else { 1 });
