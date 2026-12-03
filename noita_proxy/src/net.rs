@@ -269,6 +269,7 @@ pub struct NetManager {
     pub world_sync_preset: AtomicU8,
     pub world_sync_preset_dirty: AtomicBool,
     pub last_backup_secs: AtomicU64,
+    pub(crate) last_backup_meta: Mutex<Option<crate::bookkeeping::save_state::PlayerBackupMeta>>,
     restore_backup_requested: AtomicBool,
     pub reset_map: AtomicBool,
     colors: Mutex<FxHashMap<u16, u32>>,
@@ -287,6 +288,7 @@ impl NetManager {
 
     pub fn new(peer: omni::PeerVariant, init: NetManagerInit, audio: AudioSettings) -> Arc<Self> {
         let initial_backup_secs = init.save_state.player_backup_mtime_secs().unwrap_or(0);
+        let initial_backup_meta = init.save_state.load_player_backup_meta();
         Self {
             peer,
             pending_settings: Mutex::new(GameSettings::default()),
@@ -327,6 +329,7 @@ impl NetManager {
             world_sync_preset: AtomicU8::new(WorldSyncPerfPreset::Balanced.as_u8()),
             world_sync_preset_dirty: AtomicBool::new(false),
             last_backup_secs: AtomicU64::new(initial_backup_secs),
+            last_backup_meta: Mutex::new(initial_backup_meta),
             restore_backup_requested: AtomicBool::new(false),
             reset_map: AtomicBool::new(false),
             no_chunkmap_to_players: AtomicBool::new(true),
@@ -941,6 +944,7 @@ impl NetManager {
                 self.player_run_status.lock().unwrap().clear();
                 self.init_settings.save_state.clear_player_backup();
                 self.last_backup_secs.store(0, Ordering::Relaxed);
+                *self.last_backup_meta.lock().unwrap() = None;
                 self.run_ended_signal.store(true, Ordering::Relaxed);
             }
             NetMsg::PlayerRunStatus(status) => {
@@ -1192,6 +1196,8 @@ impl NetManager {
         );
         let allow_hm_warp = settings.allow_hm_warp.unwrap_or(def.allow_hm_warp);
         state.try_ws_write_option("allow_hm_warp", allow_hm_warp);
+        let hold_hm_collapse = settings.hold_hm_collapse.unwrap_or(def.hold_hm_collapse);
+        state.try_ws_write_option("hold_hm_collapse", hold_hm_collapse);
         let per_player_wands = settings.per_player_wands.unwrap_or(def.per_player_wands);
         state.try_ws_write_option("per_player_wands", per_player_wands);
         state.try_ws_write_option("debug", settings.debug_mode.unwrap_or(def.debug_mode));
@@ -1792,9 +1798,25 @@ impl NetManager {
                     self.last_backup_secs.store(mtime, Ordering::Relaxed);
                 }
             }
+            Some("player_backup_meta") => {
+                if let (Some(seq), Some(seed), Some(wn)) = (
+                    msg.next().and_then(|s| s.parse::<u32>().ok()),
+                    msg.next().and_then(|s| s.parse::<u64>().ok()),
+                    msg.next().and_then(|s| s.parse::<u32>().ok()),
+                ) {
+                    let meta = crate::bookkeeping::save_state::PlayerBackupMeta {
+                        seq,
+                        proxy_seed: seed,
+                        world_num: wn,
+                    };
+                    self.init_settings.save_state.save_player_backup_meta(&meta);
+                    *self.last_backup_meta.lock().unwrap() = Some(meta);
+                }
+            }
             Some("clear_player_backup") => {
                 self.init_settings.save_state.clear_player_backup();
                 self.last_backup_secs.store(0, Ordering::Relaxed);
+                *self.last_backup_meta.lock().unwrap() = None;
             }
             Some("flush") => self.peer.flush(),
             key => {
@@ -1829,6 +1851,7 @@ impl NetManager {
     fn end_run(&self, state: &mut NetInnerState) {
         self.init_settings.save_state.reset();
         self.last_backup_secs.store(0, Ordering::Relaxed);
+        *self.last_backup_meta.lock().unwrap() = None;
         self.run_ended_signal.store(true, Ordering::Relaxed);
         {
             let mut settings = self.pending_settings.lock().unwrap();

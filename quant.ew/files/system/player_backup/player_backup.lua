@@ -24,6 +24,9 @@ local active_teleport = nil
 local autosave_seq = 0
 local last_save_frame = 0
 local last_perk_sig = ""
+local last_inv_sig = ""
+local was_in_hm = false
+local hm_entry_save_pending = false
 
 local function is_in_holy_mountain(x, y)
     if x == nil or y == nil then
@@ -360,6 +363,35 @@ local function perk_signature(perks)
     return table.concat(parts, ",")
 end
 
+local function inventory_signature(ent)
+    if ent == nil or not EntityGetIsAlive(ent) then
+        return ""
+    end
+    local parts = {}
+    for _, child in ipairs(EntityGetAllChildren(ent) or {}) do
+        local name = EntityGetName(child)
+        if name == "inventory_quick" or name == "inventory_full" then
+            local prefix = name == "inventory_quick" and "q:" or "f:"
+            for _, item in ipairs(EntityGetAllChildren(child) or {}) do
+                local sub = {}
+                for _, spell in ipairs(EntityGetAllChildren(item) or {}) do
+                    sub[#sub + 1] = tostring(spell)
+                end
+                table.sort(sub)
+                local slot = ""
+                local ic = EntityGetFirstComponentIncludingDisabled(item, "ItemComponent")
+                if ic ~= nil then
+                    local sx, sy = ComponentGetValue2(ic, "inventory_slot")
+                    slot = "@" .. tostring(sx or 0) .. "," .. tostring(sy or 0)
+                end
+                parts[#parts + 1] = prefix .. tostring(item) .. slot .. "[" .. table.concat(sub, ".") .. "]"
+            end
+        end
+    end
+    table.sort(parts)
+    return table.concat(parts, ";")
+end
+
 local function clear_local_inventory(ent)
     for _, child in ipairs(EntityGetAllChildren(ent) or {}) do
         local name = EntityGetName(child)
@@ -527,6 +559,62 @@ net.net_handling.proxy.warp_to_peer = function(_, peer_id)
     warp_local_to_peer(peer_id, "Warped to ")
 end
 
+local last_hold_collapse_msg_frame = -600
+
+local function patch_workshop_exit_xml(path)
+    local content = ModTextFileGetContent(path)
+    if content == nil then
+        return
+    end
+    local patched, count = string.gsub(content, 'destroy_this_entity_triggered="1"', 'destroy_this_entity_triggered="0"')
+    if count == 0 and not string.find(content, "destroy_this_entity_triggered", 1, true) then
+        patched = string.gsub(
+            content,
+            "<CollisionTriggerComponent",
+            '<CollisionTriggerComponent destroy_this_entity_triggered="0"',
+            1
+        )
+    end
+    ModTextFileSetContent(path, patched)
+end
+
+if ctx.proxy_opt.hold_hm_collapse then
+    patch_workshop_exit_xml("data/entities/buildings/workshop_exit.xml")
+    patch_workshop_exit_xml("data/entities/buildings/workshop_exit_final.xml")
+end
+
+util.add_cross_call("ew_hold_hm_collapse", function(pos_x, pos_y, colliding_entity)
+    if not ctx.proxy_opt.hold_hm_collapse or pos_x == nil or pos_y == nil then
+        return false
+    end
+    local waiting_names = {}
+    for _, data in pairs(ctx.players) do
+        local ent = data and data.entity
+        if
+            ent ~= nil
+            and ent ~= colliding_entity
+            and not data.dc
+            and EntityGetIsAlive(ent)
+            and not EntityHasTag(ent, "ew_notplayer")
+            and not EntityHasTag(ent, "heart_statue")
+        then
+            local px, py = EntityGetTransform(ent)
+            if px ~= nil and py ~= nil and math.abs(py - pos_y) < 320 and px < pos_x - 40 and px > pos_x - 1400 then
+                waiting_names[#waiting_names + 1] = data.name or "teammate"
+            end
+        end
+    end
+    if #waiting_names > 0 then
+        local frame = GameGetFrameNum()
+        if frame - last_hold_collapse_msg_frame >= 300 then
+            last_hold_collapse_msg_frame = frame
+            GamePrint("Holy Mountain held open — waiting for " .. table.concat(waiting_names, ", "))
+        end
+        return true
+    end
+    return false
+end)
+
 local function write_backup(frame)
     local ent = ctx.my_player and ctx.my_player.entity
     if ent == nil or not EntityGetIsAlive(ent) then
@@ -554,6 +642,8 @@ local function write_backup(frame)
     local items, spells = inventory_helper.get_item_data(ctx.my_player)
     local perks = perk_fns.get_my_perks() or {}
     last_perk_sig = perk_signature(perks)
+    last_inv_sig = inventory_signature(ent)
+    hm_entry_save_pending = false
 
     autosave_seq = math.max(autosave_seq, tonumber(GlobalsGetValue("ew_autosave_seq", "0")) or 0) + 1
     GlobalsSetValue("ew_autosave_seq", tostring(autosave_seq))
@@ -578,6 +668,14 @@ local function write_backup(frame)
     end)
     if ok and encoded ~= nil and encoded ~= "" then
         net.proxy_send("player_backup", encoded)
+        net.proxy_send(
+            "player_backup_meta",
+            tostring(autosave_seq)
+                .. " "
+                .. tostring(snap.proxy_seed ~= "" and snap.proxy_seed or "0")
+                .. " "
+                .. tostring(snap.world_num or 0)
+        )
     end
 end
 
@@ -622,16 +720,19 @@ function module.on_world_update()
                 if not has_left_spawn and (py >= 400 or math.abs(px - 227) > 900) then
                     mark_left_spawn()
                 end
+                local in_hm_now = false
                 if py > 800 then
                     local cx, cy = canonical_hm_pos(px, py)
                     local rec_x, rec_y
                     if cx ~= nil and cy ~= nil then
                         rec_x, rec_y = cx, cy
+                        in_hm_now = true
                     elseif
                         is_in_holy_mountain(px, py)
                         and not RaytraceSurfaces(px - 6, py - 6, px + 6, py + 6)
                     then
                         rec_x, rec_y = math.floor(px), math.floor(py)
+                        in_hm_now = true
                     end
                     if
                         rec_x ~= nil
@@ -644,6 +745,10 @@ function module.on_world_update()
                         rpc.record_hm_visit(rec_x, rec_y)
                     end
                 end
+                if in_hm_now and not was_in_hm then
+                    hm_entry_save_pending = true
+                end
+                was_in_hm = in_hm_now
             end
         end
     end
@@ -663,10 +768,16 @@ function module.on_world_update()
     end
     local due_periodic = (frame - last_save_frame) >= AUTOSAVE_INTERVAL_FRAMES
     local due_change = false
-    if not due_periodic and (frame - last_save_frame) >= MIN_SAVE_GAP_FRAMES and frame % 60 == 43 then
-        local perks = perk_fns.get_my_perks() or {}
-        if perk_signature(perks) ~= last_perk_sig then
+    if not due_periodic and (frame - last_save_frame) >= MIN_SAVE_GAP_FRAMES then
+        if hm_entry_save_pending then
             due_change = true
+        elseif frame % 60 == 43 then
+            local perks = perk_fns.get_my_perks() or {}
+            if perk_signature(perks) ~= last_perk_sig then
+                due_change = true
+            elseif ent ~= nil and inventory_signature(ent) ~= last_inv_sig then
+                due_change = true
+            end
         end
     end
     if due_periodic or due_change then

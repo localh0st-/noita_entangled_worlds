@@ -1503,10 +1503,26 @@ impl App {
                                 .duration_since(UNIX_EPOCH)
                                 .map(|d| d.as_secs())
                                 .unwrap_or(0);
-                            ui.small(format!(
-                                "Crash backup: {}",
-                                format_relative_age(backup_secs, now_secs)
-                            ));
+                            let age = format_relative_age(backup_secs, now_secs);
+                            let meta = netman.last_backup_meta.lock().unwrap().clone();
+                            let (cur_seed, cur_wn, const_seed) = {
+                                let s = netman.settings.lock().unwrap();
+                                (s.seed, s.world_num as u32, s.use_constant_seed)
+                            };
+                            if let Some(m) = meta {
+                                let seed_ok = m.proxy_seed == cur_seed;
+                                let wn_ok = !const_seed || m.world_num == cur_wn;
+                                let matches = seed_ok && wn_ok;
+                                let (tag, col) = if matches {
+                                    ("matches run", Color32::from_rgb(110, 215, 120))
+                                } else {
+                                    ("different seed/world", Color32::from_rgb(235, 175, 70))
+                                };
+                                ui.small(format!("Crash backup #{} ({age})", m.seq));
+                                ui.label(RichText::new(tag).small().color(col));
+                            } else {
+                                ui.small(format!("Crash backup: {age}"));
+                            }
                             if ui
                                 .add_enabled(local_connected, Button::new("Restore Backup"))
                                 .on_hover_text(

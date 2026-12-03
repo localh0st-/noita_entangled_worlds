@@ -201,6 +201,14 @@ impl EntitySync {
         err2?;
         Ok(())
     }
+    fn prune_spawn_once(&mut self) {
+        const MAX_SPAWN_ONCE: usize = 2048;
+        if self.spawn_once.len() > MAX_SPAWN_ONCE {
+            let excess = self.spawn_once.len() - MAX_SPAWN_ONCE;
+            self.spawn_once.drain(0..excess);
+        }
+    }
+
     pub(crate) fn spawn_once(
         &mut self,
         ctx: &mut ModuleCtx,
@@ -210,19 +218,11 @@ impl EntitySync {
     ) -> eyre::Result<()> {
         let len = self.spawn_once.len();
         if len > 0 {
-            // TODO: same truncating index-window that `get_pos_data` used to have: `len / 20`
-            // rounds down, so a cycle never reaches past `20 * (len / 20)` and the last
-            // `len % 20` entries wait for a later cycle. Deliberately not converted alongside
-            // `get_pos_data`, for two reasons: it cannot underflow (the `while i > start_index`
-            // loop just no-ops when the window is empty), and the starvation is transient rather
-            // than permanent, because entries are removed as they spawn so `len` shrinks until
-            // the tail comes into range. It is also not the mechanical change it looks like --
-            // the loop body borrows `self.spawn_once[i]` while calling `&mut self` methods.
-            //
-            // The bigger problem here is that `spawn_once` is only drained when the camera comes
-            // within range and nothing ever prunes it, so it grows unboundedly over a session.
-            let batch_size = (len / 20).max(1);
+            let batch_size = len.div_ceil(20);
             let start_index = (frame_num % 20) * batch_size;
+            if start_index >= len {
+                return Ok(());
+            }
             let end_index = (start_index + batch_size).min(len);
             let mut i = end_index;
             while i > start_index {
@@ -320,8 +320,7 @@ impl EntitySync {
                                 )?;
                             }
                         }
-                        self.spawn_once.remove(i);
-                        i += 1;
+                        self.spawn_once.swap_remove(i);
                     }
                 }
             }
@@ -471,7 +470,10 @@ impl EntitySync {
                     }
                 }
             }
-            RemoteDes::SpawnOnce(pos, data) => self.spawn_once.push((pos, data)),
+            RemoteDes::SpawnOnce(pos, data) => {
+                self.spawn_once.push((pos, data));
+                self.prune_spawn_once();
+            }
             /*RemoteDes::AllEntities(lids) => self
             .remote_models
             .entry(source)
@@ -480,7 +482,10 @@ impl EntitySync {
             RemoteDes::CameraPos(pos) => {
                 cam_pos.insert(source, pos);
             }
-            RemoteDes::DeadEntities(vec) => self.spawn_once.extend(vec),
+            RemoteDes::DeadEntities(vec) => {
+                self.spawn_once.extend(vec);
+                self.prune_spawn_once();
+            }
             RemoteDes::InterestRequest(interest_request) => self
                 .interest_tracker
                 .handle_interest_request(source, interest_request),

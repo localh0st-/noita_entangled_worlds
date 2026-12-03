@@ -30,6 +30,8 @@ const GLOBAL_TWWE_HINT: &str = "Off (default): proximity aura when standing next
 
 const HM_WARP_HINT: &str = "Shows a one-time [Warp to HM] button at spawn for fresh late joiners so they can choose to warp to the team's most recent Holy Mountain.";
 
+const HOLD_HM_COLLAPSE_HINT: &str = "Holds off Holy Mountain collapse while any living teammate is still inside the shop/perk area, collapsing only when the last player exits.";
+
 const PER_PLAYER_WANDS_HINT: &str = "Each player gets their own copy of world-spawned pedestal wands in the selected biomes. Holy Mountain shop wands stay shared, and dropped wands still sync normally.";
 
 const FIRST_TWO_WAND_BIOMES: &str = "COALMINE,COALMINE_ALT,EXCAVATIONSITE,FUNGICAVE";
@@ -289,6 +291,7 @@ pub struct GameSettings {
     pub revive_in_hm_hp_pct: Option<u32>,
     pub global_twwe: Option<bool>,
     pub allow_hm_warp: Option<bool>,
+    pub hold_hm_collapse: Option<bool>,
     pub per_player_wands: Option<bool>,
     pub per_player_wand_biomes: Option<String>,
 }
@@ -332,6 +335,7 @@ pub struct DefaultSettings {
     pub revive_in_hm_hp_pct: u32,
     pub global_twwe: bool,
     pub allow_hm_warp: bool,
+    pub hold_hm_collapse: bool,
     pub per_player_wands: bool,
     pub per_player_wand_biomes: String,
 }
@@ -377,6 +381,7 @@ impl Default for DefaultSettings {
             revive_in_hm_hp_pct: 25,
             global_twwe: false,
             allow_hm_warp: false,
+            hold_hm_collapse: false,
             per_player_wands: false,
             per_player_wand_biomes: DEFAULT_WAND_BIOMES.to_string(),
         }
@@ -842,6 +847,18 @@ impl GameSettings {
                     .changed()
                 {
                     game_settings.allow_hm_warp = Some(temp);
+                }
+            }
+            {
+                let mut temp = game_settings
+                    .hold_hm_collapse
+                    .unwrap_or(def.hold_hm_collapse);
+                if ui
+                    .checkbox(&mut temp, "Hold HM collapse until last player exits")
+                    .on_hover_text(HOLD_HM_COLLAPSE_HINT)
+                    .changed()
+                {
+                    game_settings.hold_hm_collapse = Some(temp);
                 }
             }
             {

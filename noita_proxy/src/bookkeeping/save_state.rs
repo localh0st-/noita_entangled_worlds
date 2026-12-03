@@ -16,6 +16,13 @@ pub trait SaveStateEntry: bitcode::Encode + bitcode::DecodeOwned {
     const FILENAME: &'static str;
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PlayerBackupMeta {
+    pub seq: u32,
+    pub proxy_seed: u64,
+    pub world_num: u32,
+}
+
 struct SaveStateInner {
     game_started: AtomicBool,
 }
@@ -128,13 +135,37 @@ impl SaveState {
             .map(|d| d.as_secs())
     }
 
+    pub(crate) fn save_player_backup_meta(&self, meta: &PlayerBackupMeta) {
+        let data = format!("{} {} {}", meta.seq, meta.proxy_seed, meta.world_num);
+        let _ = fs::write(self.player_backup_meta_path(), data);
+    }
+
+    pub(crate) fn load_player_backup_meta(&self) -> Option<PlayerBackupMeta> {
+        let raw = fs::read_to_string(self.player_backup_meta_path()).ok()?;
+        let mut parts = raw.split_whitespace();
+        let seq = parts.next()?.parse().ok()?;
+        let proxy_seed = parts.next()?.parse().ok()?;
+        let world_num = parts.next()?.parse().ok()?;
+        Some(PlayerBackupMeta {
+            seq,
+            proxy_seed,
+            world_num,
+        })
+    }
+
     pub(crate) fn clear_player_backup(&self) {
         let _ = fs::remove_file(self.player_backup_path());
+        let _ = fs::remove_file(self.player_backup_meta_path());
     }
 
     fn player_backup_path(&self) -> PathBuf {
         let base = self.path.parent().unwrap_or(&self.path);
         base.join("player_backup.dat")
+    }
+
+    fn player_backup_meta_path(&self) -> PathBuf {
+        let base = self.path.parent().unwrap_or(&self.path);
+        base.join("player_backup.meta")
     }
 
     fn path_for_filename(&self, filename: &str) -> PathBuf {

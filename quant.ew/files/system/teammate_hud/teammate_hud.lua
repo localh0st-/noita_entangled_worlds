@@ -4,9 +4,48 @@ local module = {}
 
 local gui = nil
 local enabled = true
+local hud_corner = "br"
+local hud_compact = false
+local hud_show_biome = true
 local last_setting_check = -60
+local last_biome_check = -30
+local biome_cache = {}
 
-local function render_hud()
+local function short_biome_label(tx, ty)
+    local raw = BiomeMapGetName(tx, ty) or ""
+    if raw == "" or raw == "_EMPTY_" then
+        return ""
+    end
+    if string.find(raw, "holymountain", 1, true) ~= nil then
+        return "[HM]"
+    end
+    local name = GameTextGetTranslatedOrNot(raw)
+    if name == nil or name == "" or name == raw then
+        name = string.gsub(raw, "^%$biome_", "")
+        name = string.gsub(name, "_", " ")
+    end
+    if #name > 14 then
+        name = string.sub(name, 1, 13) .. "~"
+    end
+    return "(" .. name .. ")"
+end
+
+local function refresh_biome_cache(peers)
+    local next_cache = {}
+    for _, peer_id in ipairs(peers) do
+        local data = ctx.players[peer_id]
+        local ent = data and data.entity
+        if ent ~= nil and EntityGetIsAlive(ent) and not data.dc then
+            local tx, ty = EntityGetTransform(ent)
+            if tx ~= nil and ty ~= nil then
+                next_cache[peer_id] = short_biome_label(tx, ty)
+            end
+        end
+    end
+    biome_cache = next_cache
+end
+
+local function render_hud(frame)
     local my_ent = ctx.my_player and ctx.my_player.entity
     local mx, my
     if my_ent ~= nil and EntityGetIsAlive(my_ent) then
@@ -30,6 +69,11 @@ local function render_hud()
     end
     table.sort(peers)
 
+    if hud_show_biome and not hud_compact and (frame - last_biome_check >= 30) then
+        last_biome_check = frame
+        refresh_biome_cache(peers)
+    end
+
     if gui == nil then
         gui = GuiCreate()
     end
@@ -37,15 +81,25 @@ local function render_hud()
     GuiZSet(gui, 12)
 
     local screen_w, screen_h = GuiGetScreenDimensions(gui)
-    local row_h = 11
+    local row_h = hud_compact and 9 or 11
     local margin_x = 8
-    local start_y = screen_h - 26 - (#peers * row_h)
+    local is_right = (hud_corner == "br" or hud_corner == "tr")
+    local is_top = (hud_corner == "tr" or hud_corner == "tl")
+
+    local start_y
+    if is_top then
+        start_y = is_right and 76 or 52
+    else
+        start_y = screen_h - 26 - (#peers * row_h)
+    end
 
     if show_hm_warp then
         local btn_text = "[Warp to HM]"
         local bw = GuiGetTextDimensions(gui, btn_text)
+        local bx = is_right and (screen_w - margin_x - bw) or margin_x
+        local by = is_top and (start_y + (#peers * row_h) + 2) or (start_y - 13)
         GuiColorSetForNextWidget(gui, 0.55, 0.9, 1.0, 0.95)
-        if GuiButton(gui, 74201, screen_w - margin_x - bw, start_y - 13, btn_text) then
+        if GuiButton(gui, 74201, bx, by, btn_text) then
             player_backup.warp_to_recent_hm("Warped to ")
         end
     end
@@ -55,8 +109,9 @@ local function render_hud()
         local data = ctx.players[peer_id]
         local ent = data.entity
         local name = data.name or "?"
-        if #name > 14 then
-            name = string.sub(name, 1, 13) .. "~"
+        local max_name = hud_compact and 10 or 14
+        if #name > max_name then
+            name = string.sub(name, 1, max_name - 1) .. "~"
         end
 
         local dist_str = ""
@@ -65,6 +120,14 @@ local function render_hud()
             if tx ~= nil then
                 local dx, dy = tx - mx, ty - my
                 dist_str = " " .. tostring(math.floor(math.sqrt(dx * dx + dy * dy) / 10 + 0.5)) .. "m"
+            end
+        end
+
+        local biome_str = ""
+        if hud_show_biome and not hud_compact and not data.dc then
+            local label = biome_cache[peer_id]
+            if label ~= nil and label ~= "" then
+                biome_str = " " .. label
             end
         end
 
@@ -90,6 +153,8 @@ local function render_hud()
                 r, g, b = 1.0, 0.35, 0.35
             elseif frac < 0.55 then
                 r, g, b = 1.0, 0.82, 0.35
+            elseif biome_cache[peer_id] == "[HM]" then
+                r, g, b = 0.55, 0.92, 1.0
             else
                 r, g, b = 0.45, 0.95, 0.45
             end
@@ -100,10 +165,12 @@ local function render_hud()
         end
 
         local y = start_y + (idx - 1) * row_h
-        local line = name .. ": " .. status_text .. dist_str
+        local sep = hud_compact and " " or ": "
+        local line = name .. sep .. status_text .. dist_str .. biome_str
         local tw = GuiGetTextDimensions(gui, line)
+        local x = is_right and (screen_w - margin_x - tw) or margin_x
         GuiColorSetForNextWidget(gui, r, g, b, 0.92)
-        GuiText(gui, screen_w - margin_x - tw, y, line)
+        GuiText(gui, x, y, line)
     end
 end
 
@@ -113,6 +180,15 @@ function module.on_world_update()
         last_setting_check = frame
         local v = ModSettingGet("quant.ew.teammate_hud")
         enabled = (v == nil) or (v == true)
+        local c = ModSettingGet("quant.ew.teammate_hud_corner")
+        if c == "br" or c == "tr" or c == "bl" or c == "tl" then
+            hud_corner = c
+        else
+            hud_corner = "br"
+        end
+        hud_compact = ModSettingGet("quant.ew.teammate_hud_compact") == true
+        local sb = ModSettingGet("quant.ew.teammate_hud_show_biome")
+        hud_show_biome = (sb == nil) or (sb == true)
     end
     if ctx.run_ended or (not enabled and not ctx.proxy_opt.allow_hm_warp) then
         if gui ~= nil then
@@ -120,7 +196,7 @@ function module.on_world_update()
         end
         return
     end
-    render_hud()
+    render_hud(frame)
 end
 
 return module
