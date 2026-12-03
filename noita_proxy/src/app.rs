@@ -922,15 +922,11 @@ impl App {
                             }
                             ui.add_space(6.0);
                             if self.cached_friend_lobbies.is_empty() {
-                                ui.small(
-                                    RichText::new("Friends in lobbies: none")
-                                        .color(Color32::GRAY),
-                                );
+                                let none_txt = RichText::new("Friends in lobbies: none");
+                                ui.small(none_txt.color(Color32::GRAY));
                             } else {
-                                ui.small(
-                                    RichText::new("Friends in lobbies")
-                                        .color(Color32::from_rgb(130, 215, 255)),
-                                );
+                                let hdr = RichText::new("Friends in lobbies");
+                                ui.small(hdr.color(Color32::from_rgb(130, 215, 255)));
                                 for fl in &self.cached_friend_lobbies {
                                     let info = steam_state.lobby_info(fl.lobby_id);
                                     if info.is_noita_online {
@@ -2026,10 +2022,8 @@ impl App {
                 .default_width(340.0)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.invite_filter)
-                                .hint_text("Filter friends..."),
-                        );
+                        let edit = egui::TextEdit::singleline(&mut self.invite_filter);
+                        ui.add(edit.hint_text("Filter friends..."));
                         if ui.button("Refresh").clicked() {
                             self.online_friends_refreshed = None;
                         }
@@ -2115,15 +2109,11 @@ impl App {
                                             } else if ui.button("Invite").clicked() {
                                                 steam_state.invite_friend_to_lobby(f.id, lobby_id);
                                                 self.invited_friends.insert(f.id);
+                                                let recent =
+                                                    &mut self.app_saved_state.recent_noita_friends;
                                                 let raw_id = f.id.raw();
-                                                if !self
-                                                    .app_saved_state
-                                                    .recent_noita_friends
-                                                    .contains(&raw_id)
-                                                {
-                                                    self.app_saved_state
-                                                        .recent_noita_friends
-                                                        .push(raw_id);
+                                                if !recent.contains(&raw_id) {
+                                                    recent.push(raw_id);
                                                 }
                                             }
                                         },

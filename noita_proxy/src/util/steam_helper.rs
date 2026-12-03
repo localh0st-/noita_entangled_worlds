@@ -231,10 +231,8 @@ impl SteamState {
     }
 
     pub(crate) fn mark_played_with(&self, friend_id: SteamId) {
-        self.client
-            .friends()
-            .get_friend(friend_id)
-            .set_played_with();
+        let friends = self.client.friends();
+        friends.get_friend(friend_id).set_played_with();
     }
 
     pub(crate) fn invite_friend_to_lobby(&self, friend_id: SteamId, lobby_id: LobbyId) {
