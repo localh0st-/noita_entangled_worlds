@@ -8,7 +8,6 @@ function HasFlagPersistent(flag)
     if CrossCall ~= nil then
         return CrossCall("ew_has_flag", flag)
     end
-    print("the flag, " .. flag .. " is not being called in a synced way")
     return old(flag)
 end
 

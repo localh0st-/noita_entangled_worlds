@@ -1,3 +1,11 @@
+if os ~= nil and os.getenv ~= nil then
+    local addr = os.getenv("NP_NOITA_ADDR")
+    if addr == nil or addr == "" then
+        print("Noita EW: not launched via noita_proxy (NP_NOITA_ADDR unset); staying inactive for single-player.")
+        return
+    end
+end
+
 dofile_once("mods/quant.ew/NoitaPatcher/load.lua")
 np = require("noitapatcher")
 
@@ -435,6 +443,7 @@ function OnPausedChanged(paused, is_wand_pickup)
 end
 
 function OnWorldInitialized() -- This is called once the game world is initialized. Doesn't ensure any world chunks actually exist. Use OnPlayerSpawned to ensure the chunks around player have been loaded or created.
+    GlobalsSetValue("ew_active_session", "1")
     if ctx.is_host then
         GameAddFlagRun("ew_flag_this_is_host")
     else

@@ -123,6 +123,8 @@ pub struct AppSavedState {
     pub allow_friends: bool,
     #[serde(default = "default_true")]
     pub protect_singleplayer_save: bool,
+    #[serde(default = "default_true")]
+    pub auto_disable_mod_for_sp: bool,
     #[serde(default)]
     pub settings_presets: Vec<SettingsPreset>,
     #[serde(default)]
@@ -149,6 +151,7 @@ impl Default for AppSavedState {
             public_lobby: false,
             allow_friends: true,
             protect_singleplayer_save: true,
+            auto_disable_mod_for_sp: true,
             settings_presets: Vec::new(),
             world_sync_preset: WorldSyncPerfPreset::default(),
             show_live_diag_bar: false,
@@ -1141,6 +1144,23 @@ impl App {
     fn switch_to_connect(&mut self) {
         self.reload_active_save_state();
         self.state = AppState::Connect;
+        self.try_disable_ew_mod_if_idle(true);
+    }
+
+    fn set_ew_mod_enabled(&self, enabled: bool) {
+        if let Some(noita_save) = self.paths.noita_save.as_deref()
+            && let Err(err) = mod_manager::set_ew_mod_enabled(noita_save, enabled)
+        {
+            warn!("Failed to set quant.ew enabled={enabled} in mod_config.xml: {err}");
+        }
+    }
+
+    fn try_disable_ew_mod_if_idle(&mut self, force_system_check: bool) {
+        if self.app_saved_state.auto_disable_mod_for_sp
+            && !self.is_any_noita_running(force_system_check)
+        {
+            self.set_ew_mod_enabled(false);
+        }
     }
 
     fn reload_active_save_state(&mut self) {
@@ -1209,20 +1229,24 @@ impl App {
         if matches!(self.state, AppState::ConnectedLobby { .. }) {
             return;
         }
-        if self.noita_launched_this_session
-            && self.save_slots.is_singleplayer_vaulted()
-            && !self.is_any_noita_running(false)
-        {
+        if self.noita_launched_this_session && !self.is_any_noita_running(false) {
             self.noita_launched_this_session = false;
-            self.try_restore_singleplayer();
-            self.reload_active_save_state();
+            if self.save_slots.is_singleplayer_vaulted() {
+                self.try_restore_singleplayer();
+                self.reload_active_save_state();
+            }
+            self.try_disable_ew_mod_if_idle(false);
         }
     }
 
     fn try_restore_singleplayer_if_idle(&mut self) {
-        if self.save_slots.is_singleplayer_vaulted() && !self.is_any_noita_running(true) {
+        let idle = !self.is_any_noita_running(true);
+        if self.save_slots.is_singleplayer_vaulted() && idle {
             self.noita_launched_this_session = false;
             self.try_restore_singleplayer();
+        }
+        if idle && self.app_saved_state.auto_disable_mod_for_sp {
+            self.set_ew_mod_enabled(false);
         }
     }
 
@@ -1429,6 +1453,14 @@ impl App {
             "Automatically backs up your single-player save00 run files when launching Noita from the proxy, \
              mounts the selected slot's save, and restores single-player when Noita exits. \
              Your persistent unlocks/progress stay shared. (Disable Steam Cloud for Noita if it conflicts.)",
+        );
+        ui.checkbox(
+            &mut self.app_saved_state.auto_disable_mod_for_sp,
+            "Auto-disable EW mod for single-player",
+        )
+        .on_hover_text(
+            "Enables quant.ew only while launching Noita from noita_proxy, and disables it again \
+             in mod_config.xml when Noita exits so vanilla single-player & achievements stay untouched.",
         );
 
         if let Some(marker) = self.save_slots.active_session().cloned() {
@@ -1737,6 +1769,9 @@ impl App {
                                         true
                                     };
                                     if ready {
+                                        if self.app_saved_state.auto_disable_mod_for_sp {
+                                            self.set_ew_mod_enabled(true);
+                                        }
                                         info!("Starting the game now");
                                         token.start_game(
                                             netman.actual_noita_port.load(Ordering::Relaxed),
@@ -2100,18 +2135,14 @@ impl App {
                                     ui.with_layout(
                                         Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            const INVITE_COOLDOWN_SECS: u64 = 5;
-                                            let cooldown = self
+                                            let on_cooldown = self
                                                 .invited_friends
                                                 .get(&f.id)
-                                                .map(|t| t.elapsed().as_secs())
-                                                .filter(|&s| s < INVITE_COOLDOWN_SECS)
-                                                .map(|s| INVITE_COOLDOWN_SECS - s);
-                                            if let Some(secs) = cooldown {
-                                                let lbl = format!("Invited ({secs}s)");
+                                                .is_some_and(|t| t.elapsed().as_secs() < 5);
+                                            if on_cooldown {
                                                 ui.colored_label(
                                                     Color32::from_rgb(110, 215, 120),
-                                                    lbl,
+                                                    "Invited",
                                                 );
                                             } else if ui.button("Invite").clicked() {
                                                 steam_state.invite_friend_to_lobby(f.id, lobby_id);

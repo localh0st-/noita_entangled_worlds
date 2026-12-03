@@ -1,15 +1,15 @@
-## Noita Entangled Worlds v1.6.30
+## Local's Entangled World v1.6.31
 
-Smooth native Steam-rich Invite Friends UI, 5s invite resend cooldown, and improved Friends' Lobbies:
+Auto-disable mod for single-player, cleaner invite UI, and rebrand to Local's Entangled World:
 
-- **Smooth native Steam-rich Invite Friends list** (replaces laggy Steam Overlay dialog):
-  - Renders real 32×32 **Steam avatars** (lazy-loaded once and GPU-cached), Steam status colors, and rich subtitles (`Playing Noita`, `Playing Noita · In a lobby`, `Online · Played Noita recently`, `Away`, `Snooze`, `Busy`) with 1-click native Steam invites.
-  - **5-second invite resend cooldown**: shows a live **`Invited (5s)`** countdown after inviting someone, then re-enables **Invite** so you can resend if they missed it without spam.
-  - Defaults to showing only online friends currently running Noita / `noita_proxy` or played with recently (Steam `coplay` + remembered co-op teammates in `proxy_settings.ron`), with a **"Show all online friends"** toggle and search box.
-  - Caches Steam friend & lobby queries (2–3s TTL + **Refresh** button) so scrolling and typing stay silky smooth.
-- **Always-visible, scrollable Friends in lobbies**:
-  - Wrapped the **Connect by Steam** panel in a `ScrollArea` so friends' lobbies never clip on smaller windows and displays a live `Friends in lobbies: none` indicator when empty.
-- Includes all `v1.6.28`–`v1.6.23` changes (native Steam invite accept & Rich Presence, `spawn_once` fix, early wand/HM crash backups + match UI, optional HM collapse hold, synced fungal shift banners, Teammate HUD customization, Chaos/Greed Die sync fixes, opt-in fresh-joiner HM warp, and Steam P2P stability).
+- **Auto-disable mod unless launched via proxy**:
+  - Added **"Auto-disable EW mod for single-player"** (enabled by default): `noita_proxy` automatically enables the mod in `save00/mod_config.xml` right before launching Noita, and disables it again when Noita exits, you leave a lobby, or the proxy closes — keeping vanilla single-player runs and Steam achievements untouched.
+  - Added an in-mod crash safety net (`init.lua`, `no_default_death_handling.lua`, `has_flag_hook.lua`): if Noita is launched without `NP_NOITA_ADDR` (not via proxy), the mod stays inactive and passes death/flag hooks straight through to vanilla.
+- **Cleaner Invite Friends cooldown**:
+  - Removed the countdown timer text on the Invite button; shows a clean green **`Invited`** during the 5-second cooldown before silently re-enabling **Invite**.
+- **Rebranded to Local's Entangled World**:
+  - Updated the Noita Mods menu name to **Local's Entangled World** and the proxy window title to **Local's Entangled World Proxy** (internal `quant.ew` mod ID preserved for full compatibility with existing saves/settings).
+- Includes all `v1.6.30`–`v1.6.23` changes (smooth native Steam-rich Invite Friends UI with avatars & Noita/recent filter, automatic Friends' Lobbies, `spawn_once` fix, early wand/HM crash backups + match UI, optional HM collapse hold, synced fungal shift banners, Teammate HUD customization, Chaos/Greed Die sync fixes, opt-in fresh-joiner HM warp, and Steam P2P stability).
 
 ## Installation
 

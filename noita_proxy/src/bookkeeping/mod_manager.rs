@@ -490,6 +490,23 @@ pub fn get_mods(saves_path: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     Ok(res)
 }
 
+pub fn set_ew_mod_enabled(saves_path: &Path, enabled: bool) -> Result<(), Box<dyn Error>> {
+    let mod_config_path = saves_path.join("save00/mod_config.xml");
+    if !mod_config_path.exists() {
+        return Ok(());
+    }
+    let mut data: Mods = quick_xml::de::from_reader(BufReader::new(File::open(&mod_config_path)?))?;
+    let val = u8::from(enabled);
+    let entry = data.entry("quant.ew");
+    if entry.enabled == val {
+        return Ok(());
+    }
+    entry.enabled = val;
+    let xml = quick_xml::se::to_string(&data)?;
+    fs::write(&mod_config_path, xml)?;
+    Ok(())
+}
+
 fn enable_mod(saves_path: &Path) -> Result<(), Box<dyn Error>> {
     let shared_config_path = saves_path.join("save_shared/config.xml");
     // Certainly not the cleanest solution, but parsing that config properly is _hard_.
@@ -501,10 +518,5 @@ fn enable_mod(saves_path: &Path) -> Result<(), Box<dyn Error>> {
     );
     fs::write(&shared_config_path, config)?;
 
-    let mod_config_path = saves_path.join("save00/mod_config.xml");
-    let mut data: Mods = quick_xml::de::from_reader(BufReader::new(File::open(&mod_config_path)?))?;
-    data.entry("quant.ew").enabled = 1;
-    let xml = quick_xml::se::to_string(&data)?;
-    fs::write(&mod_config_path, xml)?;
-    Ok(())
+    set_ew_mod_enabled(saves_path, true)
 }
