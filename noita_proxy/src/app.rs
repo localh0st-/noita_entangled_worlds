@@ -1769,8 +1769,14 @@ impl App {
                                         true
                                     };
                                     if ready {
-                                        if self.app_saved_state.auto_disable_mod_for_sp {
-                                            self.set_ew_mod_enabled(true);
+                                        if self.app_saved_state.auto_disable_mod_for_sp
+                                            && let Some(save) = self.paths.noita_save.as_deref()
+                                            && let Err(err) =
+                                                mod_manager::set_ew_mod_enabled(save, true)
+                                        {
+                                            warn!(
+                                                "Failed to enable quant.ew in mod_config.xml: {err}"
+                                            );
                                         }
                                         info!("Starting the game now");
                                         token.start_game(
