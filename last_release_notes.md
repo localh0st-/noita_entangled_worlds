@@ -1,12 +1,13 @@
-## Noita Entangled Worlds v1.6.25
+## Noita Entangled Worlds v1.6.26
 
-Opt-in Holy Mountain catch-up warp for fresh late joiners:
+Fixed Chaos Die & Greed Die multiplayer sync:
 
-- **Opt-in `[Warp to HM]` button only (no forced auto-warp)**:
-  - Fresh late joiners now stay at surface spawn instead of being automatically teleported into a Holy Mountain.
-  - When a team Holy Mountain is available, they get a one-time notice and can choose whether to click **`[Warp to HM]`** (bottom-right HUD).
-  - The button disappears permanently once clicked or once the player leaves spawn (`y >= 400` or `|x - 227| > 900`).
-- Includes all `v1.6.24` / `v1.6.23` changes (safe chunk-loading portal-pool HM teleport, Steam P2P disconnect stability, auto crash recovery fixes, and bottom-right Teammate Status HUD).
+- **Fixed Chaos Dice / Greed Dice breaking in co-op**:
+  - Stopped `init_remote_entity` (`ewext`) from deleting the `die_roll.lua` `LuaComponent` on synced dice (which previously permanently broke any die picked up by a player who didn't spawn it).
+  - Flipped `ew_gid_lid` ownership immediately on `taken_over` pickup so throwing a die (or broken wand) picked up from a teammate rolls immediately on the throw frame.
+  - Generated and synced a fresh `ew_rng` seed when a newly thrown die starts rolling before its initial sync tick (fixes seed `0` repeats and owner/client roll desync on throw).
+  - Added kick forwarding (`ew_die_kicked` → `rpc.roll_die`) so kicking a Chaos/Greed Die on the ground works even when another player owns the entity.
+- Includes all `v1.6.25` / `v1.6.24` / `v1.6.23` changes (opt-in fresh-joiner `[Warp to HM]` button, safe chunk-loading portal-pool HM teleport, Steam P2P disconnect stability, auto crash recovery fixes, and bottom-right Teammate Status HUD).
 
 ## Installation
 

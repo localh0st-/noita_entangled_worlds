@@ -1,3 +1,5 @@
+local rpc = net.new_rpc_namespace()
+
 local s = "local function get_num()\n"
     .. "local var\n"
     .. 'for _, v in ipairs(EntityGetComponentIncludingDisabled(entity_id, "VariableStorageComponent") or {}) do\n'
@@ -40,4 +42,46 @@ local lst = {
 for _, f in ipairs(lst) do
     util.prepend(f, "GetUpdatedEntityID()", s)
 end
+
+ModLuaFileAppend("data/scripts/items/die_roll.lua", "mods/quant.ew/files/system/dice/append_die_roll.lua")
+
+rpc.opts_reliable()
+rpc.opts_everywhere()
+function rpc.roll_die(gid)
+    local entity_id = ewext.find_by_gid(gid)
+    if entity_id == nil or not EntityGetIsAlive(entity_id) or not util.do_i_own(entity_id) then
+        return
+    end
+    local old_get_updated = GetUpdatedEntityID
+    GetUpdatedEntityID = function()
+        return entity_id
+    end
+    local ok, err = pcall(function()
+        dofile("data/scripts/items/die_roll.lua")
+        if type(kick) == "function" then
+            kick(ctx.my_player and ctx.my_player.entity or entity_id)
+        end
+    end)
+    GetUpdatedEntityID = old_get_updated
+    if not ok then
+        print("ew dice roll error: " .. tostring(err))
+    end
+end
+
+util.add_cross_call("ew_die_kicked", function(entity, entity_who_kicked)
+    if entity_who_kicked ~= (ctx.my_player and ctx.my_player.entity) then
+        return
+    end
+    local gid
+    for _, v in ipairs(EntityGetComponent(entity, "VariableStorageComponent") or {}) do
+        if ComponentGetValue2(v, "name") == "ew_gid_lid" then
+            gid = v
+            break
+        end
+    end
+    if gid ~= nil then
+        rpc.roll_die(ComponentGetValue2(gid, "value_string"))
+    end
+end)
+
 return {}

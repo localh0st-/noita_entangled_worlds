@@ -631,7 +631,16 @@ impl LocalDiffModelTracker {
                 } else {
                     let bytes = info.current_stains.to_le_bytes();
                     if bytes[0] == 0 {
-                        u64::from_le_bytes([1, 0, 0, 0, bytes[4], bytes[5], bytes[6], bytes[7]])
+                        let b = if info.current_stains == 0 {
+                            let rng = rand::random::<i32>();
+                            let v =
+                                handle.get_var_or_default(const { VarName::from_str("ew_rng") })?;
+                            v.set_value_int(rng)?;
+                            rng.to_le_bytes()
+                        } else {
+                            [bytes[4], bytes[5], bytes[6], bytes[7]]
+                        };
+                        u64::from_le_bytes([1, 0, 0, 0, b[0], b[1], b[2], b[3]])
                     } else {
                         info.current_stains
                     }
@@ -1871,6 +1880,9 @@ impl RemoteDiffModel {
             && (item_in_my_inventory(entity)? || item_in_entity_inventory(entity)?);
         if taken_over {
             handle.remove_tag(const { CachedTag::from_tag(DES_TAG) })?;
+            if let Some(var) = handle.get_var(const { VarName::from_str("ew_gid_lid") }) {
+                var.set_value_bool(true)?;
+            }
             entity.remove_all_components_of_type::<LuaComponent>(Some("ew_immortal".into()))?;
             with_entity_scripts(handle, |luac| {
                 luac.set_script_throw_item(
@@ -2708,7 +2720,6 @@ pub fn init_remote_entity(
                 "data/scripts/animals/leader_damage.lua",
                 "data/scripts/animals/giantshooter_death.lua",
                 "data/scripts/animals/blob_damage.lua",
-                "data/scripts/items/die_roll.lua",
                 "data/scripts/animals/iceskull_damage.lua",
                 "data/scripts/animals/fireskull_damage.lua",
                 "data/scripts/animals/thunderskull_damage.lua",
