@@ -622,9 +622,10 @@ impl LocalDiffModelTracker {
 
         info.current_stains =
             if let Some(var) = handle.get_var(const { VarName::from_str("rolling") }) {
+                const EW_RNG: VarName = VarName::from_str("ew_rng");
                 if var.value_int()? == 0 {
                     let rng = rand::random::<i32>();
-                    let var = handle.get_var_or_default(const { VarName::from_str("ew_rng") })?;
+                    let var = handle.get_var_or_default(EW_RNG)?;
                     var.set_value_int(rng)?;
                     let bytes = rng.to_le_bytes();
                     u64::from_le_bytes([0, 0, 0, 0, bytes[0], bytes[1], bytes[2], bytes[3]])
@@ -633,9 +634,8 @@ impl LocalDiffModelTracker {
                     if bytes[0] == 0 {
                         let b = if info.current_stains == 0 {
                             let rng = rand::random::<i32>();
-                            let v =
-                                handle.get_var_or_default(const { VarName::from_str("ew_rng") })?;
-                            v.set_value_int(rng)?;
+                            let var = handle.get_var_or_default(EW_RNG)?;
+                            var.set_value_int(rng)?;
                             rng.to_le_bytes()
                         } else {
                             [bytes[4], bytes[5], bytes[6], bytes[7]]
