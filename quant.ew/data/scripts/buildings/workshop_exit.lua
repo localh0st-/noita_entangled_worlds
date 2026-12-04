@@ -1,19 +1,12 @@
 dofile_once("data/scripts/lib/utilities.lua")
 dofile_once("data/scripts/biomes/temple_shared.lua")
 
-function collision_trigger(colliding_entity)
+function collision_trigger()
     if CrossCall("ew_pvp") then
         return
     end
     local entity_id = GetUpdatedEntityID()
     local pos_x, pos_y = EntityGetTransform(entity_id)
-    if CrossCall("ew_hold_hm_collapse", pos_x, pos_y, colliding_entity) then
-        local ct = EntityGetFirstComponentIncludingDisabled(entity_id, "CollisionTriggerComponent")
-        if ct ~= nil then
-            ComponentSetValue2(ct, "destroy_this_entity_triggered", false)
-        end
-        return
-    end
 
     -- this reset the biome stats - see workshop_trigger_check_stats.lua
     StatsBiomeReset()
@@ -60,5 +53,4 @@ function collision_trigger(colliding_entity)
 
     GameTriggerMusicFadeOutAndDequeueAll(2.0)
     GamePlaySound("data/audio/Desktop/misc.bank", "misc/temple_collapse", pos_x - 112, pos_y + 40)
-    EntityKill(entity_id)
 end

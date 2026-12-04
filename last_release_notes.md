@@ -1,15 +1,17 @@
-## Local's Entangled World v1.6.31
+## Local's Entangled World v1.6.32
 
-Auto-disable mod for single-player, cleaner invite UI, and rebrand to Local's Entangled World:
+Dead-state crash backup preservation, Holy Mountain per-player exit fix, and macOS release pipeline reliability:
 
-- **Auto-disable mod unless launched via proxy**:
-  - Added **"Auto-disable EW mod for single-player"** (enabled by default): `noita_proxy` automatically enables the mod in `save00/mod_config.xml` right before launching Noita, and disables it again when Noita exits, you leave a lobby, or the proxy closes — keeping vanilla single-player runs and Steam achievements untouched.
-  - Added an in-mod crash safety net (`init.lua`, `no_default_death_handling.lua`, `has_flag_hook.lua`): if Noita is launched without `NP_NOITA_ADDR` (not via proxy), the mod stays inactive and passes death/flag hooks straight through to vanilla.
-- **Cleaner Invite Friends cooldown**:
-  - Removed the countdown timer text on the Invite button; shows a clean green **`Invited`** during the 5-second cooldown before silently re-enabling **Invite**.
-- **Rebranded to Local's Entangled World**:
-  - Updated the Noita Mods menu name to **Local's Entangled World** and the proxy window title to **Local's Entangled World Proxy** (internal `quant.ew` mod ID preserved for full compatibility with existing saves/settings).
-- Includes all `v1.6.30`–`v1.6.23` changes (smooth native Steam-rich Invite Friends UI with avatars & Noita/recent filter, automatic Friends' Lobbies, `spawn_once` fix, early wand/HM crash backups + match UI, optional HM collapse hold, synced fungal shift banners, Teammate HUD customization, Chaos/Greed Die sync fixes, opt-in fresh-joiner HM warp, and Steam P2P stability).
+- **Dead-state crash backup flag (`is_dead`)**:
+  - Dying in any LocalHealth mode (Notplayer, Heart Statue, or PermaDeath) immediately snapshots your gear, perks, gold, and death position with `is_dead = true` instead of leaving a stale alive backup behind.
+  - Rejoining via **Continue** while dead skips auto-restore and keeps you dead; manual **Restore Backup** is also blocked while dead.
+  - Crashing while dead and rejoining via **New Game** restores your wands, perks, gold, and death position and transitions straight back into the dead state (Notplayer / Heart Statue / PermaDeath) — preventing accidental/exploited resurrection while preserving your gear for when teammates revive you.
+  - Reviving immediately writes a fresh alive (`is_dead = false`) backup; full team game-over (`EndRun`) continues to purge the backup.
+- **Removed `Hold HM collapse until last player exits`**:
+  - Removed the `hold_hm_collapse` setting so exiting a Holy Mountain always disables wand tinkering immediately for the exiting player (teammates still inside retain their own local tinkering zones until they each exit, and physical rubble remains disabled in EW).
+- **Independent macOS release artifact uploads**:
+  - Updated `release-macos.yml` to run on version tags (`v*`) / manual dispatch with `fail-fast: false`, so `arm64` and `intel` macOS builds each attach their zip to the GitHub Release independently as soon as they finish.
+- Includes all `v1.6.31`–`v1.6.23` changes (auto-disable mod for single-player, Local's Entangled World branding, smooth native Steam-rich Invite Friends UI with avatars & Noita/recent filter, automatic Friends' Lobbies, `spawn_once` fix, early wand/HM crash backups + match UI, synced fungal shift banners, Teammate HUD customization, Chaos/Greed Die sync fixes, opt-in fresh-joiner HM warp, and Steam P2P stability).
 
 ## Installation
 

@@ -1196,8 +1196,6 @@ impl NetManager {
         );
         let allow_hm_warp = settings.allow_hm_warp.unwrap_or(def.allow_hm_warp);
         state.try_ws_write_option("allow_hm_warp", allow_hm_warp);
-        let hold_hm_collapse = settings.hold_hm_collapse.unwrap_or(def.hold_hm_collapse);
-        state.try_ws_write_option("hold_hm_collapse", hold_hm_collapse);
         let per_player_wands = settings.per_player_wands.unwrap_or(def.per_player_wands);
         state.try_ws_write_option("per_player_wands", per_player_wands);
         state.try_ws_write_option("debug", settings.debug_mode.unwrap_or(def.debug_mode));

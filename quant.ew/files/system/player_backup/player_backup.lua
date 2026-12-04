@@ -27,6 +27,44 @@ local last_perk_sig = ""
 local last_inv_sig = ""
 local was_in_hm = false
 local hm_entry_save_pending = false
+local pending_dead_restore = false
+
+local function is_local_player_dead(ent)
+    if GameHasFlagRun("ew_flag_notplayer_active") then
+        return true
+    end
+    if ent ~= nil and EntityGetIsAlive(ent) then
+        if EntityHasTag(ent, "ew_notplayer") or EntityHasTag(ent, "heart_statue") then
+            return true
+        end
+        local hp, _, has_hp = util.get_ent_health(ent)
+        if has_hp and hp <= 0 then
+            return true
+        end
+    end
+    return false
+end
+
+local function set_player_controls_enabled(ent, enabled)
+    if ent == nil or not EntityGetIsAlive(ent) then
+        return
+    end
+    local controls = EntityGetFirstComponentIncludingDisabled(ent, "ControlsComponent")
+    if controls ~= nil then
+        ComponentSetValue2(controls, "enabled", enabled)
+    end
+end
+
+local function finish_dead_restore(ent, prot_eff)
+    if prot_eff ~= nil and EntityGetIsAlive(prot_eff) then
+        EntityKill(prot_eff)
+    end
+    set_player_controls_enabled(ent, not ctx.is_texting)
+    pending_dead_restore = false
+    if ctx.cap.health ~= nil and ctx.cap.health.enter_dead_state ~= nil then
+        ctx.cap.health.enter_dead_state()
+    end
+end
 
 local function is_in_holy_mountain(x, y)
     if x == nil or y == nil then
@@ -90,7 +128,7 @@ local function set_player_velocity(ent, vx, vy)
     end
 end
 
-local function start_safe_teleport(ent, tx, ty)
+local function start_safe_teleport(ent, tx, ty, enter_dead_after)
     if ent == nil or not EntityGetIsAlive(ent) or tx == nil or ty == nil then
         return
     end
@@ -101,11 +139,17 @@ local function start_safe_teleport(ent, tx, ty)
     if eff ~= nil then
         ComponentSetValue2(eff, "frames", 240)
     end
+    if enter_dead_after then
+        pending_dead_restore = true
+        set_player_controls_enabled(ent, false)
+    end
     active_teleport = {
         x = tx,
         y = ty,
         start_frame = GameGetFrameNum(),
         loaded_frames = 0,
+        enter_dead_after = enter_dead_after == true,
+        prot_eff = eff,
     }
 end
 
@@ -121,6 +165,10 @@ local function step_active_teleport(frame)
         or EntityHasTag(ent, "ew_notplayer")
         or EntityHasTag(ent, "heart_statue")
     then
+        if active_teleport.enter_dead_after then
+            set_player_controls_enabled(ent, not ctx.is_texting)
+            pending_dead_restore = false
+        end
         active_teleport = nil
         return
     end
@@ -148,8 +196,11 @@ local function step_active_teleport(frame)
         end
         EntitySetTransform(ent, fx, fy)
         set_player_camera(ent, fx, fy)
-        set_player_velocity(ent, 0, -40)
+        set_player_velocity(ent, 0, tp.enter_dead_after and 0 or -40)
         active_teleport = nil
+        if tp.enter_dead_after then
+            finish_dead_restore(ent, tp.prot_eff)
+        end
     else
         EntitySetTransform(ent, tp.x, tp.y)
         set_player_camera(ent, tp.x, tp.y)
@@ -198,8 +249,8 @@ local function is_eligible_new_joiner()
     end
     if
         ctx.my_player.currently_polymorphed
-        or EntityHasTag(ent, "ew_notplayer")
-        or EntityHasTag(ent, "heart_statue")
+        or pending_dead_restore
+        or is_local_player_dead(ent)
     then
         return false
     end
@@ -429,7 +480,10 @@ local function restore_from_raw(raw, force)
     if raw == nil or raw == "" then
         return false
     end
-    if EntityHasTag(ent, "ew_notplayer") or EntityHasTag(ent, "heart_statue") then
+    if is_local_player_dead(ent) or pending_dead_restore then
+        if force then
+            GamePrint("Cannot restore backup while dead")
+        end
         return false
     end
 
@@ -473,12 +527,23 @@ local function restore_from_raw(raw, force)
         end
     end
 
+    local restore_dead = snap.is_dead == true
     autosave_seq = math.max(autosave_seq, tonumber(snap.seq) or 0)
     GlobalsSetValue("ew_autosave_seq", tostring(autosave_seq))
     mark_left_spawn()
 
+    if restore_dead and ctx.proxy_opt.perma_death then
+        if snap.x ~= nil and snap.y ~= nil then
+            start_safe_teleport(ent, snap.x, snap.y, true)
+        else
+            finish_dead_restore(ent, nil)
+        end
+        GamePrint("Restored dead state from backup (#" .. tostring(snap.seq) .. ")")
+        return true
+    end
+
     if snap.x ~= nil and snap.y ~= nil then
-        start_safe_teleport(ent, snap.x, snap.y)
+        start_safe_teleport(ent, snap.x, snap.y, restore_dead)
     end
 
     if snap.items ~= nil then
@@ -528,7 +593,14 @@ local function restore_from_raw(raw, force)
         last_perk_sig = perk_signature(perks)
     end
 
-    GamePrint("Recovered character from autosave (#" .. tostring(snap.seq) .. ")")
+    if restore_dead then
+        if snap.x == nil or snap.y == nil then
+            finish_dead_restore(ent, nil)
+        end
+        GamePrint("Restored dead state from backup (#" .. tostring(snap.seq) .. ")")
+    else
+        GamePrint("Recovered character from autosave (#" .. tostring(snap.seq) .. ")")
+    end
     return true
 end
 
@@ -559,61 +631,25 @@ net.net_handling.proxy.warp_to_peer = function(_, peer_id)
     warp_local_to_peer(peer_id, "Warped to ")
 end
 
-local last_hold_collapse_msg_frame = -600
-
-local function patch_workshop_exit_xml(path)
-    local content = ModTextFileGetContent(path)
-    if content == nil then
-        return
-    end
-    local patched, count = string.gsub(content, 'destroy_this_entity_triggered="1"', 'destroy_this_entity_triggered="0"')
-    if count == 0 and not string.find(content, "destroy_this_entity_triggered", 1, true) then
-        patched = string.gsub(
-            content,
-            "<CollisionTriggerComponent",
-            '<CollisionTriggerComponent destroy_this_entity_triggered="0"',
-            1
+local function send_snapshot(snap)
+    local ok, encoded = pcall(function()
+        return string.gsub(base64.encode(bitser.dumps(snap)), "%s+", "")
+    end)
+    if ok and encoded ~= nil and encoded ~= "" then
+        ctx.proxy_opt.player_backup = encoded
+        net.proxy_send("player_backup", encoded)
+        net.proxy_send(
+            "player_backup_meta",
+            tostring(snap.seq or autosave_seq)
+                .. " "
+                .. tostring(snap.proxy_seed ~= "" and snap.proxy_seed or "0")
+                .. " "
+                .. tostring(snap.world_num or 0)
         )
-    end
-    ModTextFileSetContent(path, patched)
-end
-
-if ctx.proxy_opt.hold_hm_collapse then
-    patch_workshop_exit_xml("data/entities/buildings/workshop_exit.xml")
-    patch_workshop_exit_xml("data/entities/buildings/workshop_exit_final.xml")
-end
-
-util.add_cross_call("ew_hold_hm_collapse", function(pos_x, pos_y, colliding_entity)
-    if not ctx.proxy_opt.hold_hm_collapse or pos_x == nil or pos_y == nil then
-        return false
-    end
-    local waiting_names = {}
-    for _, data in pairs(ctx.players) do
-        local ent = data and data.entity
-        if
-            ent ~= nil
-            and ent ~= colliding_entity
-            and not data.dc
-            and EntityGetIsAlive(ent)
-            and not EntityHasTag(ent, "ew_notplayer")
-            and not EntityHasTag(ent, "heart_statue")
-        then
-            local px, py = EntityGetTransform(ent)
-            if px ~= nil and py ~= nil and math.abs(py - pos_y) < 320 and px < pos_x - 40 and px > pos_x - 1400 then
-                waiting_names[#waiting_names + 1] = data.name or "teammate"
-            end
-        end
-    end
-    if #waiting_names > 0 then
-        local frame = GameGetFrameNum()
-        if frame - last_hold_collapse_msg_frame >= 300 then
-            last_hold_collapse_msg_frame = frame
-            GamePrint("Holy Mountain held open — waiting for " .. table.concat(waiting_names, ", "))
-        end
         return true
     end
     return false
-end)
+end
 
 local function write_backup(frame)
     local ent = ctx.my_player and ctx.my_player.entity
@@ -623,9 +659,9 @@ local function write_backup(frame)
     if
         ctx.run_ended
         or net.disconnected
+        or pending_dead_restore
         or ctx.my_player.currently_polymorphed
-        or EntityHasTag(ent, "ew_notplayer")
-        or EntityHasTag(ent, "heart_statue")
+        or is_local_player_dead(ent)
     then
         return
     end
@@ -654,6 +690,7 @@ local function write_backup(frame)
         proxy_seed = tostring(ctx.proxy_opt.proxy_seed or ""),
         world_num = ctx.proxy_opt.world_num,
         seq = autosave_seq,
+        is_dead = false,
         x = x,
         y = y,
         hp = hp,
@@ -663,28 +700,146 @@ local function write_backup(frame)
         spells = spells,
         perks = perks,
     }
-    local ok, encoded = pcall(function()
-        return string.gsub(base64.encode(bitser.dumps(snap)), "%s+", "")
-    end)
-    if ok and encoded ~= nil and encoded ~= "" then
-        net.proxy_send("player_backup", encoded)
-        net.proxy_send(
-            "player_backup_meta",
-            tostring(autosave_seq)
-                .. " "
-                .. tostring(snap.proxy_seed ~= "" and snap.proxy_seed or "0")
-                .. " "
-                .. tostring(snap.world_num or 0)
-        )
-    end
+    send_snapshot(snap)
 end
+
+local function mark_existing_backup_dead()
+    if ctx.run_ended or net.disconnected then
+        return
+    end
+    local raw = ctx.proxy_opt.player_backup
+    if raw == nil or raw == "" then
+        return
+    end
+    local ok, snap = pcall(function()
+        return bitser.loads(base64.decode(raw))
+    end)
+    if not ok or type(snap) ~= "table" or snap.is_dead == true then
+        return
+    end
+    if not backup_matches_run(snap) then
+        return
+    end
+    autosave_seq = math.max(
+        autosave_seq,
+        tonumber(GlobalsGetValue("ew_autosave_seq", "0")) or 0,
+        tonumber(snap.seq) or 0
+    ) + 1
+    GlobalsSetValue("ew_autosave_seq", tostring(autosave_seq))
+    snap.seq = autosave_seq
+    snap.is_dead = true
+    local ent = ctx.my_player and ctx.my_player.entity
+    if ent ~= nil and EntityGetIsAlive(ent) then
+        local x, y = EntityGetTransform(ent)
+        if x ~= nil and y ~= nil then
+            snap.x = x
+            snap.y = y
+        end
+    end
+    send_snapshot(snap)
+end
+
+local function save_on_death()
+    if ctx.run_ended or net.disconnected then
+        return
+    end
+    local frame = GameGetFrameNum()
+    local ent = ctx.my_player and ctx.my_player.entity
+    local x, y = nil, nil
+    if ent ~= nil and EntityGetIsAlive(ent) then
+        x, y = EntityGetTransform(ent)
+    end
+
+    autosave_seq = math.max(autosave_seq, tonumber(GlobalsGetValue("ew_autosave_seq", "0")) or 0) + 1
+    GlobalsSetValue("ew_autosave_seq", tostring(autosave_seq))
+    last_save_frame = frame
+
+    if
+        ent ~= nil
+        and EntityGetIsAlive(ent)
+        and not ctx.my_player.currently_polymorphed
+        and not EntityHasTag(ent, "ew_notplayer")
+        and not EntityHasTag(ent, "heart_statue")
+        and x ~= nil
+    then
+        local hp, max_hp = util.get_ent_health(ent)
+        local wallet = EntityGetFirstComponentIncludingDisabled(ent, "WalletComponent")
+        local money = wallet ~= nil and (ComponentGetValue2(wallet, "money") or 0) or 0
+        local items, spells = inventory_helper.get_item_data(ctx.my_player)
+        local perks = perk_fns.get_my_perks() or {}
+        last_perk_sig = perk_signature(perks)
+        last_inv_sig = inventory_signature(ent)
+        hm_entry_save_pending = false
+
+        local snap = {
+            seed = current_seed_str(),
+            proxy_seed = tostring(ctx.proxy_opt.proxy_seed or ""),
+            world_num = ctx.proxy_opt.world_num,
+            seq = autosave_seq,
+            is_dead = true,
+            x = x,
+            y = y,
+            hp = math.max(hp or 0, 0),
+            max_hp = max_hp,
+            money = money,
+            items = items,
+            spells = spells,
+            perks = perks,
+        }
+        send_snapshot(snap)
+        return
+    end
+
+    local snap = nil
+    local raw = ctx.proxy_opt.player_backup
+    if raw ~= nil and raw ~= "" then
+        local ok, prev = pcall(function()
+            return bitser.loads(base64.decode(raw))
+        end)
+        if ok and type(prev) == "table" and backup_matches_run(prev) then
+            snap = prev
+        end
+    end
+    if snap == nil then
+        snap = {
+            seed = current_seed_str(),
+            proxy_seed = tostring(ctx.proxy_opt.proxy_seed or ""),
+            world_num = ctx.proxy_opt.world_num,
+        }
+    end
+    snap.seq = autosave_seq
+    snap.is_dead = true
+    if x ~= nil and y ~= nil then
+        snap.x = x
+        snap.y = y
+    end
+    send_snapshot(snap)
+end
+
+local function save_on_revive()
+    write_backup(GameGetFrameNum())
+end
+
+ctx.cap.player_backup = {
+    save_on_death = save_on_death,
+    save_on_revive = save_on_revive,
+}
 
 function module.on_world_update()
     local frame = GameGetFrameNum()
     step_active_teleport(frame)
+    local ent = ctx.my_player and ctx.my_player.entity
     if not restore_checked then
         if frame >= 15 then
-            local ent = ctx.my_player and ctx.my_player.entity
+            if is_local_player_dead(ent) then
+                restore_checked = true
+                load_spawn_flags()
+                mark_left_spawn()
+                autosave_seq = tonumber(GlobalsGetValue("ew_autosave_seq", "0")) or 0
+                mark_existing_backup_dead()
+                last_save_frame = frame
+                return
+            end
             local seed_ready = (ctx.proxy_opt.proxy_seed ~= nil and ctx.proxy_opt.proxy_seed ~= "")
                 or (current_seed_str() ~= "" and current_seed_str() ~= "0")
             if (ent ~= nil and EntityGetIsAlive(ent) and seed_ready) or frame >= 120 then
@@ -707,13 +862,12 @@ function module.on_world_update()
         end
     end
     if frame % 30 == 12 then
-        local ent = ctx.my_player and ctx.my_player.entity
         if
             ent ~= nil
             and EntityGetIsAlive(ent)
             and not ctx.my_player.currently_polymorphed
-            and not EntityHasTag(ent, "ew_notplayer")
-            and not EntityHasTag(ent, "heart_statue")
+            and not pending_dead_restore
+            and not is_local_player_dead(ent)
         then
             local px, py = EntityGetTransform(ent)
             if px ~= nil and py ~= nil then
@@ -758,12 +912,10 @@ function module.on_world_update()
             GamePrint("Click [Warp to HM] (bottom-right) to warp to the team's Holy Mountain")
         end
     end
-    if active_teleport ~= nil then
+    if active_teleport ~= nil or pending_dead_restore then
         return
     end
-    local ent = ctx.my_player and ctx.my_player.entity
-    if ctx.proxy_opt.perma_death and ent ~= nil and EntityHasTag(ent, "ew_notplayer") then
-        net.proxy_send("clear_player_backup", "1")
+    if is_local_player_dead(ent) then
         return
     end
     local due_periodic = (frame - last_save_frame) >= AUTOSAVE_INTERVAL_FRAMES

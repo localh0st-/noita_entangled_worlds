@@ -1,12 +1,19 @@
 name: release-macos
 
-on: [push, pull_request]
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
 
 jobs:
   build-proxy-macos:
     name: Build proxy for macos (${{ matrix.architecture }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: macos-latest
@@ -37,25 +44,13 @@ jobs:
           name: ${{ matrix.zip_name }}
           path: target/${{ matrix.zip_name }}
 
-  release-macos:
-    name: Release macOS
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    needs: [build-proxy-macos]
-
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: last_release_notes.md
-      - name: Download macOS artifacts
-        uses: actions/download-artifact@v8
-        with:
-          merge-multiple: true
-      - uses: ncipollo/release-action@v1
+      - name: Attach archive to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: ncipollo/release-action@v1
         with:
           allowUpdates: true
+          omitBodyDuringUpdate: true
+          omitNameDuringUpdate: true
           tag: ${{ github.ref_name }}
-          artifacts: "*.zip"
+          artifacts: target/${{ matrix.zip_name }}
           bodyFile: last_release_notes.md

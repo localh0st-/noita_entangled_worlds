@@ -378,7 +378,7 @@ function rpc.spawn_ragdoll(x, y)
     LoadRagdoll("mods/quant.ew/files/system/player/tmp/" .. ctx.rpc_peer_id .. "_ragdoll.txt", x, y)
 end
 
-local function player_died()
+local function player_died(silent)
     if ctx.my_player.entity == nil then
         return
     end
@@ -388,7 +388,7 @@ local function player_died()
     end
 
     -- Don't show "run ended" as reason of death
-    if not ctx.run_ended then
+    if not silent and not ctx.run_ended then
         show_death_message()
     end
 
@@ -398,6 +398,10 @@ local function player_died()
         remove_stuff(ctx.my_player.entity)
         pvp.move_next_hm(true)
         return
+    end
+
+    if not silent and ctx.cap.player_backup ~= nil and ctx.cap.player_backup.save_on_death ~= nil then
+        ctx.cap.player_backup.save_on_death()
     end
 
     GameAddFlagRun("ew_flag_notplayer_active")
@@ -421,7 +425,9 @@ local function player_died()
         polymorph.switch_entity(ent + 1)
         GameAddFlagRun("msg_gods_looking")
         GameAddFlagRun("msg_gods_looking2")
-        rpc.spawn_ragdoll(x, y)
+        if not silent then
+            rpc.spawn_ragdoll(x, y)
+        end
         return
     end
     local gold = get_gold()
@@ -589,7 +595,7 @@ local function is_entity_in_quick_inventory(entity)
     return true
 end
 
-local function revive_from_heart_statue()
+local function revive_from_heart_statue(skip_backup)
     GameRemoveFlagRun("ew_flag_notplayer_active")
     GameRemoveFlagRun("ew_flag_heart_picked_up")
     local ent_rev = fake_unpolymorph()
@@ -598,6 +604,9 @@ local function revive_from_heart_statue()
     spectate.disable_throwing(false, ctx.my_player.entity)
     reduce_hp()
     first = false
+    if not skip_backup and ctx.cap.player_backup ~= nil and ctx.cap.player_backup.save_on_revive ~= nil then
+        ctx.cap.player_backup.save_on_revive()
+    end
 end
 
 function module.on_world_update()
@@ -801,15 +810,24 @@ ctx.cap.health = {
     do_game_over = function(message)
         rpc.trigger_game_over(message)
     end,
+    enter_dead_state = function()
+        if GameHasFlagRun("ew_flag_notplayer_active") then
+            return
+        end
+        player_died(true)
+    end,
     hm_revive = function()
         if ctx.proxy_opt.no_notplayer and GameHasFlagRun("ew_flag_notplayer_active") then
-            revive_from_heart_statue()
+            revive_from_heart_statue(true)
             local pct = tonumber(ctx.proxy_opt.revive_in_hm_hp_pct) or 25
             pct = math.max(1, math.min(100, pct))
             local _, max_hp = util.get_ent_health(ctx.my_player.entity)
             if max_hp ~= nil and max_hp > 0 then
                 local target_hp = math.max(max_hp * (pct / 100), math.min(2 / 5, max_hp))
                 util.set_ent_health(ctx.my_player.entity, { target_hp, max_hp })
+            end
+            if ctx.cap.player_backup ~= nil and ctx.cap.player_backup.save_on_revive ~= nil then
+                ctx.cap.player_backup.save_on_revive()
             end
         end
     end,
@@ -851,7 +869,8 @@ ctx.cap.health = {
                     end
                 end
             end
-            if GameHasFlagRun("ew_kill_player") then
+            local was_kill_player = GameHasFlagRun("ew_kill_player")
+            if was_kill_player then
                 GameRemoveFlagRun("ew_kill_player")
                 polymorph.switch_entity(ctx.my_player.entity)
                 async(function()
@@ -892,6 +911,9 @@ ctx.cap.health = {
             reduce_hp()
             spectate.disable_throwing(false, ctx.my_player.entity)
             set_gold(gold)
+            if not was_kill_player and ctx.cap.player_backup ~= nil and ctx.cap.player_backup.save_on_revive ~= nil then
+                ctx.cap.player_backup.save_on_revive()
+            end
             async(function()
                 wait(1)
                 rpc.reset_nick()
