@@ -1,7 +1,11 @@
 ## Local's Entangled World v1.6.32
 
-Dead-state crash backup preservation, Holy Mountain per-player exit fix, and macOS release pipeline reliability:
+Steam invite & lobby discovery fixes, dead-state crash backup preservation, Holy Mountain per-player exit fix, and macOS release pipeline reliability:
 
+- **Fixed Steam invites & GOG/Spacewar mode mismatch**:
+  - Switched `Invite` to send a true Steam Matchmaking lobby invite (`ISteamMatchmaking::InviteUserToLobby`) instead of only a Rich Presence game invite, AND added a `GameRichPresenceJoinRequested` callback alongside `GameLobbyJoinRequested` so accepting either a lobby invite or Steam Friends "Join Game" lands straight in the lobby inside `noita_proxy`.
+  - Requested lobby metadata (`RequestLobbyData`) when scanning Friends' Lobbies so version/name/mode populate reliably.
+  - Added an obvious **GOG / Spacewar mode (App 480)** warning + one-click **Switch to Steam mode** button on the Steam Connect screen, and made mode switching persist `spacewars` in saved settings so it doesn't revert to GOG/Spacewar on next launch.
 - **Dead-state crash backup flag (`is_dead`)**:
   - Dying in any LocalHealth mode (Notplayer, Heart Statue, or PermaDeath) immediately snapshots your gear, perks, gold, and death position with `is_dead = true` instead of leaving a stale alive backup behind.
   - Rejoining via **Continue** while dead skips auto-restore and keeps you dead; manual **Restore Backup** is also blocked while dead.

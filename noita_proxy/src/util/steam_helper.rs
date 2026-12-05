@@ -1,9 +1,15 @@
-use std::{env, sync::Arc, thread, time::Duration};
+use std::{
+    env,
+    ffi::{CStr, c_void},
+    sync::Arc,
+    thread,
+    time::Duration,
+};
 
 use crossbeam::channel;
 use eframe::egui::{self, RichText, TextureHandle, Ui};
 use steamworks::{
-    CallbackHandle, FriendFlags, FriendState, GameLobbyJoinRequested, LobbyId, SResult,
+    Callback, CallbackHandle, FriendFlags, FriendState, GameLobbyJoinRequested, LobbyId, SResult,
     SteamAPIInitError, SteamId,
 };
 use tokio::time;
@@ -103,11 +109,46 @@ pub struct OnlineFriend {
     pub played_noita_recently: bool,
 }
 
+struct RichPresenceJoinRequested {
+    friend_steam_id: SteamId,
+    connect: String,
+}
+
+unsafe impl Callback for RichPresenceJoinRequested {
+    const ID: i32 = 300 + 37;
+    const SIZE: i32 =
+        std::mem::size_of::<steamworks::sys::GameRichPresenceJoinRequested_t>() as i32;
+
+    unsafe fn from_raw(raw: *mut c_void) -> Self {
+        let val = unsafe { &*(raw as *const steamworks::sys::GameRichPresenceJoinRequested_t) };
+        let friend_steam_id =
+            SteamId::from_raw(unsafe { val.m_steamIDFriend.m_steamid.m_unAll64Bits });
+        let connect = unsafe { CStr::from_ptr(val.m_rgchConnect.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        Self {
+            friend_steam_id,
+            connect,
+        }
+    }
+}
+
+fn parse_connect_lobby(connect: &str) -> Option<LobbyId> {
+    let mut parts = connect.split_whitespace();
+    while let Some(part) = parts.next() {
+        if part == "+connect_lobby" {
+            return parts.next()?.parse::<u64>().ok().map(LobbyId::from_raw);
+        }
+    }
+    None
+}
+
 pub struct SteamState {
     pub client: steamworks::Client,
     lobby_state: LobbyListState,
     join_requests: channel::Receiver<LobbyId>,
     _join_callback: CallbackHandle,
+    _rich_join_callback: CallbackHandle,
 }
 
 pub struct LobbyExtraData {
@@ -133,12 +174,22 @@ impl SteamState {
         }
 
         let (join_tx, join_rx) = channel::unbounded();
+        let lobby_tx = join_tx.clone();
         let join_cb = client.register_callback(move |ev: GameLobbyJoinRequested| {
             info!(
                 "Steam GameLobbyJoinRequested: lobby={:?} from={:?}",
                 ev.lobby_steam_id, ev.friend_steam_id
             );
-            let _ = join_tx.send(ev.lobby_steam_id);
+            let _ = lobby_tx.send(ev.lobby_steam_id);
+        });
+        let rich_join_cb = client.register_callback(move |ev: RichPresenceJoinRequested| {
+            info!(
+                "Steam GameRichPresenceJoinRequested: from={:?} connect={:?}",
+                ev.friend_steam_id, ev.connect
+            );
+            if let Some(lobby) = parse_connect_lobby(&ev.connect) {
+                let _ = join_tx.send(lobby);
+            }
         });
 
         thread::spawn(move || {
@@ -154,6 +205,7 @@ impl SteamState {
             lobby_state: LobbyListState::None,
             join_requests: join_rx,
             _join_callback: join_cb,
+            _rich_join_callback: rich_join_cb,
         })
     }
 
@@ -183,6 +235,15 @@ impl SteamState {
         }
         for lobby in &mut lobbies {
             lobby.friend_names.sort_by_key(|n| n.to_lowercase());
+            unsafe {
+                let mm = steamworks::sys::SteamAPI_SteamMatchmaking_v009();
+                if !mm.is_null() {
+                    steamworks::sys::SteamAPI_ISteamMatchmaking_RequestLobbyData(
+                        mm,
+                        lobby.lobby_id.raw(),
+                    );
+                }
+            }
         }
         lobbies.sort_by_key(|l| {
             l.friend_names
@@ -236,11 +297,22 @@ impl SteamState {
     }
 
     pub(crate) fn invite_friend_to_lobby(&self, friend_id: SteamId, lobby_id: LobbyId) {
-        let connect = format!("+connect_lobby {}", lobby_id.raw());
-        self.client
-            .friends()
-            .get_friend(friend_id)
-            .invite_user_to_game(&connect);
+        let invited = unsafe {
+            let mm = steamworks::sys::SteamAPI_SteamMatchmaking_v009();
+            !mm.is_null()
+                && steamworks::sys::SteamAPI_ISteamMatchmaking_InviteUserToLobby(
+                    mm,
+                    lobby_id.raw(),
+                    friend_id.raw(),
+                )
+        };
+        if !invited {
+            let connect = format!("+connect_lobby {}", lobby_id.raw());
+            self.client
+                .friends()
+                .get_friend(friend_id)
+                .invite_user_to_game(&connect);
+        }
     }
 
     pub fn get_user_name(&self, id: SteamId) -> String {
@@ -299,5 +371,24 @@ impl SteamState {
             },
             is_noita_online,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_connect_lobby_from_rich_presence() {
+        assert_eq!(
+            parse_connect_lobby("+connect_lobby 109775241000000123"),
+            Some(LobbyId::from_raw(109775241000000123))
+        );
+        assert_eq!(
+            parse_connect_lobby("--foo +connect_lobby 42 --bar"),
+            Some(LobbyId::from_raw(42))
+        );
+        assert_eq!(parse_connect_lobby("+connect_lobby nope"), None);
+        assert_eq!(parse_connect_lobby(""), None);
     }
 }

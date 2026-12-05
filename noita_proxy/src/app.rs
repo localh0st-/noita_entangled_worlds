@@ -884,9 +884,22 @@ impl App {
 
         match &self.steam_state {
             Ok(_) => {
+                let mut switch_to_steam = false;
                 ScrollArea::vertical()
                     .id_salt("steam_connect_scroll")
                     .show(ui, |ui| {
+                        if self.my_lobby_kind == LobbyKind::Gog {
+                            let warn_txt = RichText::new(
+                                "GOG / Spacewar mode (App 480) — Steam lobbies won't appear",
+                            )
+                            .small()
+                            .color(Color32::from_rgb(240, 175, 70));
+                            ui.label(warn_txt);
+                            if ui.small_button("Switch to Steam mode").clicked() {
+                                switch_to_steam = true;
+                            }
+                            ui.add_space(4.0);
+                        }
                         if ui.button(tr("connect_steam_create")).clicked() {
                             self.set_settings();
                             self.start_steam_host();
@@ -969,6 +982,13 @@ impl App {
                             }
                         }
                     });
+                if switch_to_steam {
+                    self.app_saved_state.spacewars = false;
+                    self.set_settings();
+                    let Err(err) = SelfRestarter::new()
+                        .and_then(|mut r| r.override_lobby_kind(LobbyKind::Steam).restart());
+                    self.notify_error(format!("Failed to self-restart: {err}"));
+                }
             }
             Err(err) => {
                 ui.label(format!("Could not init steam networking: {err}"));
@@ -2319,7 +2339,7 @@ impl eframe::App for App {
                 let mut button_restart = false;
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.label(format!(
-                        "Mismathing modes: Host is in {:?} mode, you're in {:?} mode",
+                        "Mismatching modes: Host is in {:?} mode, you're in {:?} mode",
                         target_lobby.kind, self.my_lobby_kind
                     ));
                     button_restart = ui
@@ -2328,6 +2348,8 @@ impl eframe::App for App {
                     button_back = ui.button(tr("button_back")).clicked();
                 });
                 if button_restart {
+                    self.app_saved_state.spacewars = target_lobby.kind == LobbyKind::Gog;
+                    self.set_settings();
                     let Err(err) = SelfRestarter::new().and_then(|mut r| {
                         r.override_lobby_kind(target_lobby.kind)
                             .connect_to(*target_lobby)
