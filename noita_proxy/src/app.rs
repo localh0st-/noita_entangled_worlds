@@ -2348,11 +2348,12 @@ impl eframe::App for App {
                     button_back = ui.button(tr("button_back")).clicked();
                 });
                 if button_restart {
-                    self.app_saved_state.spacewars = target_lobby.kind == LobbyKind::Gog;
+                    let target = *target_lobby;
+                    self.app_saved_state.spacewars = target.kind == LobbyKind::Gog;
                     self.set_settings();
                     let Err(err) = SelfRestarter::new().and_then(|mut r| {
-                        r.override_lobby_kind(target_lobby.kind)
-                            .connect_to(*target_lobby)
+                        r.override_lobby_kind(target.kind)
+                            .connect_to(target)
                             .restart()
                     });
                     self.notify_error(format!("Failed to self-restart: {err}"));
