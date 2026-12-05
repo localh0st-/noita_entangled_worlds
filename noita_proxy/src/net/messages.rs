@@ -49,6 +49,7 @@ pub(crate) enum NetMsg {
     MapData(FxHashMap<ChunkCoord, ChunkData>),
     MatData(FxHashMap<u16, u32>),
     PlayerRunStatus(PlayerRunStatus),
+    SyncWorldSeed(u64),
 }
 
 impl From<MessageRequest<WorldNetMessage>> for MessageRequest<NetMsg> {

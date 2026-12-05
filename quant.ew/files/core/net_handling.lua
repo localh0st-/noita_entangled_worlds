@@ -12,8 +12,12 @@ function net_handling.proxy.seed(_, value)
         seed = 1
     end
     if seed ~= nil then
+        local prev = ctx.ready and tonumber(StatsGetValue("world_seed")) or nil
         SetWorldSeed(seed)
         SetRandomSeed(seed, 141)
+        if ctx.ready and prev ~= nil and prev ~= seed then
+            GamePrint("World seed synced to host: " .. tostring(value))
+        end
     end
 end
 

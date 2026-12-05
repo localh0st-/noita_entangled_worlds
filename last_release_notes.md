@@ -1,11 +1,17 @@
-## Local's Entangled World v1.6.33
+## Local's Entangled World v1.6.34
 
-Global Tinker with Wands Everywhere late-join sync fix:
+Continue-save inventory protection, persistent run seeds, and automatic host-to-client seed reconciliation:
 
-- **Fixed late joiners missing global Tinker with Wands Everywhere (`global_twwe`)**:
-  - Initialized `global_perks` (including `global_twwe` and `disabled_globals`) before `perk_fns.update_perks()` runs on initial network sync, so incoming `EDIT_WANDS_EVERYWHERE` perks from teammates on frame 1 are no longer dropped before `perk_fns.on_world_update()` initializes.
-  - Added reactive backfill if `proxy_opt` updates after peer perks arrive, kept queued global perks intact while dead/polymorphed instead of clearing `to_spawn` prematurely, and broadcast perks immediately when a new player connects.
-- Includes all `v1.6.32`–`v1.6.23` changes (Steam lobby invites via `InviteUserToLobby` + `GameRichPresenceJoinRequested`, persistent Steam/GOG mode switching, dead-state `is_dead` crash backup flag, per-player Holy Mountain exit tinkering restriction, auto-disable mod for single-player, Local's Entangled World branding, independent macOS release uploads, and Steam P2P stability).
+- **Fixed Continue wiping inventory items/spells (`ewext`)**:
+  - `entity_sync` (`on_new_entity(..., kill = true)`) no longer kills items or spells inside the local player's inventory (`item_in_my_inventory`) when loading a saved run via **Continue**; stale `ew_des` tags are stripped instead.
+  - Also strips `ew_des` from child spells inside wands when an item is picked up or taken over.
+- **Fixed run seed changing across Save & Quit / proxy restarts / updates**:
+  - Host now persists `RunInfo { seed }` immediately when Noita connects (`on_ms_connection`), drops `ConnectedLobby` before reloading save state in `switch_to_connect()`, and flushes run state cleanly on window close (`on_exit()`).
+  - Random seeds now generate in Noita's native 32-bit range so proxy Save Slot seeds match Noita's pause-menu world seed 1-to-1.
+- **Automatic world seed reconciliation for existing runs**:
+  - When the host loads a saved world whose real `world_seed` differs from the proxy's seed (e.g. an existing run that drifted before `v1.6.34`), the host mod reports the real loaded seed to the host proxy, which updates & persists `RunInfo` and broadcasts `NetMsg::SyncWorldSeed` to all connected clients.
+  - Crash backup matching also checks the backup's real `world_seed` against the reconciled `proxy_seed` so pre-`v1.6.34` backups stay valid.
+- Includes all `v1.6.33`–`v1.6.23` changes (global TWWE late-join fix, Steam lobby invites via `InviteUserToLobby` + `GameRichPresenceJoinRequested`, persistent Steam/GOG mode switching, dead-state `is_dead` crash backup flag, per-player Holy Mountain exit tinkering restriction, auto-disable mod for single-player, Local's Entangled World branding, independent macOS release uploads, and Steam P2P stability).
 
 ## Installation
 

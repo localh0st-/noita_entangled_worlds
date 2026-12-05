@@ -28,6 +28,7 @@ local last_inv_sig = ""
 local was_in_hm = false
 local hm_entry_save_pending = false
 local pending_dead_restore = false
+local reported_world_seed = nil
 
 local function is_local_player_dead(ent)
     if GameHasFlagRun("ew_flag_notplayer_active") then
@@ -458,10 +459,22 @@ local function backup_matches_run(snap)
     local cur_proxy_seed = tostring(ctx.proxy_opt.proxy_seed or "")
     local cur_seed = current_seed_str()
     local seed_ok = false
-    if snap.proxy_seed ~= nil and snap.proxy_seed ~= "" and cur_proxy_seed ~= "" then
-        seed_ok = snap.proxy_seed == cur_proxy_seed
-    elseif snap.seed ~= nil and snap.seed ~= "" and cur_seed ~= "" then
-        seed_ok = snap.seed == cur_seed
+    if
+        snap.proxy_seed ~= nil
+        and snap.proxy_seed ~= ""
+        and cur_proxy_seed ~= ""
+        and snap.proxy_seed == cur_proxy_seed
+    then
+        seed_ok = true
+    elseif snap.seed ~= nil and snap.seed ~= "" and cur_seed ~= "" and snap.seed == cur_seed then
+        seed_ok = true
+    elseif
+        snap.seed ~= nil
+        and snap.seed ~= ""
+        and cur_proxy_seed ~= ""
+        and snap.seed == cur_proxy_seed
+    then
+        seed_ok = true
     end
     if not seed_ok then
         return false, "seed mismatch"
@@ -828,6 +841,17 @@ ctx.cap.player_backup = {
 function module.on_world_update()
     local frame = GameGetFrameNum()
     step_active_teleport(frame)
+    if ctx.is_host then
+        local raw_seed = current_seed_str()
+        local num_seed = tonumber(raw_seed)
+        if num_seed ~= nil and num_seed > 0 and reported_world_seed ~= raw_seed then
+            reported_world_seed = raw_seed
+            if tostring(ctx.proxy_opt.proxy_seed or "") ~= raw_seed then
+                ctx.proxy_opt.proxy_seed = raw_seed
+                net.proxy_send("actual_world_seed", raw_seed)
+            end
+        end
+    end
     local ent = ctx.my_player and ctx.my_player.entity
     if not restore_checked then
         if frame >= 15 then

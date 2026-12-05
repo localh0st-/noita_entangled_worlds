@@ -950,6 +950,22 @@ impl NetManager {
             NetMsg::PlayerRunStatus(status) => {
                 self.player_run_status.lock().unwrap().insert(src, status);
             }
+            NetMsg::SyncWorldSeed(actual_seed) => {
+                if src == self.peer.host_id() && actual_seed > 0 {
+                    let prev = {
+                        let mut settings = self.settings.lock().unwrap();
+                        let p = settings.seed;
+                        settings.seed = actual_seed;
+                        p
+                    };
+                    if prev != actual_seed {
+                        info!("Reconciled world seed from host: {prev} -> {actual_seed}");
+                        let seed_str = actual_seed.to_string();
+                        state.try_ms_write(&ws_encode_proxy("seed", actual_seed));
+                        state.try_ws_write_option("proxy_seed", seed_str.as_str());
+                    }
+                }
+            }
             NetMsg::StartGame { settings, init } => {
                 let same_active_run = {
                     let prev = self.settings.lock().unwrap();
@@ -1161,6 +1177,12 @@ impl NetManager {
         info!("New stream connected");
 
         let settings = self.settings.lock().unwrap();
+        if self.is_host() {
+            let run_info = RunInfo {
+                seed: settings.seed,
+            };
+            self.init_settings.save_state.save(&run_info);
+        }
         let def = DefaultSettings::default();
         state.try_ms_write(&ws_encode_proxy("seed", settings.seed));
         let my_id = self.peer.my_id();
@@ -1816,6 +1838,35 @@ impl NetManager {
                 self.last_backup_secs.store(0, Ordering::Relaxed);
                 *self.last_backup_meta.lock().unwrap() = None;
             }
+            Some("actual_world_seed") => {
+                if self.is_host()
+                    && let Some(actual_seed) = msg.next().and_then(|s| s.parse::<u64>().ok())
+                    && actual_seed > 0
+                {
+                    let changed = {
+                        let mut settings = self.settings.lock().unwrap();
+                        let mut pending = self.pending_settings.lock().unwrap();
+                        if !settings.use_constant_seed && settings.seed != actual_seed {
+                            info!(
+                                "Reconciling host world seed: {} -> {}",
+                                settings.seed, actual_seed
+                            );
+                            settings.seed = actual_seed;
+                            pending.seed = actual_seed;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if changed {
+                        let run_info = RunInfo { seed: actual_seed };
+                        self.init_settings.save_state.save(&run_info);
+                        let seed_str = actual_seed.to_string();
+                        state.try_ws_write_option("proxy_seed", seed_str.as_str());
+                        self.broadcast(&NetMsg::SyncWorldSeed(actual_seed), Reliability::Reliable);
+                    }
+                }
+            }
             Some("flush") => self.peer.flush(),
             key => {
                 error!("Unknown msg from mod: {:?}", key)
@@ -1854,7 +1905,7 @@ impl NetManager {
         {
             let mut settings = self.pending_settings.lock().unwrap();
             if !settings.use_constant_seed {
-                settings.seed = rand::random();
+                settings.seed = u64::from(rand::random::<u32>().max(1));
             }
             info!("New seed: {}", settings.seed);
             settings.progress =

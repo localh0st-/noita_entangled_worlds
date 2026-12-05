@@ -478,7 +478,7 @@ impl App {
                 settings.seed = info.seed;
                 info!("Using saved seed: {}", settings.seed);
             } else {
-                settings.seed = rand::random();
+                settings.seed = u64::from(rand::random::<u32>().max(1));
                 info!("Using random seed: {}", settings.seed);
             }
         } else {
@@ -1162,8 +1162,8 @@ impl App {
     }
 
     fn switch_to_connect(&mut self) {
-        self.reload_active_save_state();
         self.state = AppState::Connect;
+        self.reload_active_save_state();
         self.try_disable_ew_mod_if_idle(true);
     }
 
@@ -2365,7 +2365,8 @@ impl eframe::App for App {
         };
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.set_settings()
+        self.state = AppState::Connect;
+        self.set_settings();
     }
 }
 

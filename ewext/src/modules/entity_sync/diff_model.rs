@@ -806,6 +806,7 @@ impl LocalDiffModelTracker {
             )
         })?;
         for entity in entity.children(None) {
+            let _ = entity.remove_tag(DES_TAG);
             with_entity_scripts_no_mgr(entity, |luac| {
                 luac.set_script_throw_item(
                     "mods/quant.ew/files/system/entity_sync_helper/item_notify.lua".into(),
@@ -1890,6 +1891,7 @@ impl RemoteDiffModel {
                 )
             })?;
             for entity in entity.children(None) {
+                let _ = entity.remove_tag(DES_TAG);
                 with_entity_scripts_no_mgr(entity, |luac| {
                     luac.set_script_throw_item(
                         "mods/quant.ew/files/system/entity_sync_helper/item_notify.lua".into(),
@@ -3086,7 +3088,7 @@ fn item_in_inventory(entity: EntityID) -> Result<bool, eyre::Error> {
     Ok(entity.root()? != Some(entity))
 }
 
-fn item_in_my_inventory(entity: EntityID) -> Result<bool, eyre::Error> {
+pub(crate) fn item_in_my_inventory(entity: EntityID) -> Result<bool, eyre::Error> {
     Ok(entity
         .root()?
         .map(|e| {

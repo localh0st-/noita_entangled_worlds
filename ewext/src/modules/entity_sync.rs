@@ -674,7 +674,11 @@ impl Module for EntitySync {
                 })
                 .unwrap_or(true)
         {
-            entity.kill();
+            if diff_model::item_in_my_inventory(entity).unwrap_or(false) {
+                let _ = entity.remove_tag(DES_TAG);
+            } else {
+                entity.kill();
+            }
         }
         Ok(())
     }
