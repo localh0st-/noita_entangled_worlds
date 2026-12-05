@@ -101,14 +101,19 @@ function perk_fns.get_my_perks()
 end
 
 local function spawn_perk(perk_info, auto_pickup_entity)
+    if perk_info == nil or ctx.my_player == nil or ctx.my_player.entity == nil then
+        return false
+    end
     local x, y = EntityGetTransform(ctx.my_player.entity)
     if x == nil then
-        return
+        return false
     end
+    dofile_once("data/scripts/perks/perk.lua")
     local perk_entity = perk_spawn(x, y - 8, perk_info.id)
-    if auto_pickup_entity then
+    if auto_pickup_entity and perk_entity ~= nil and perk_entity ~= 0 then
         perk_pickup(perk_entity, ctx.my_player.entity, nil, true, false)
     end
+    return true
 end
 
 local to_spawn = {}
@@ -186,10 +191,89 @@ local function deal_with_globals(perk_id, count)
     end
 end
 
+local function string_split(s, splitter)
+    local words = {}
+    if s == nil or splitter == nil or s == "" then
+        return {}
+    end
+    for word in string.gmatch(s, "([^" .. splitter .. "]+)") do
+        table.insert(words, word)
+    end
+    return words
+end
+
+local first = true
+local applied_global_twwe = false
+local applied_disabled_globals = nil
+
+local function backfill_peer_global_perks()
+    for peer_id, data in pairs(ctx.players) do
+        if peer_id ~= ctx.my_id and data.entity ~= nil and EntityGetIsAlive(data.entity) then
+            local peer_perks = util.get_ent_variable(data.entity, "ew_current_perks")
+            if peer_perks ~= nil then
+                for perk_id, count in pairs(peer_perks) do
+                    if count > 0 then
+                        deal_with_globals(perk_id, count)
+                    end
+                end
+            end
+            if data.twwe then
+                deal_with_globals("EDIT_WANDS_EVERYWHERE", 1)
+            end
+        end
+    end
+end
+
+local function ensure_globals_initialized()
+    if first then
+        local needs_reset = false
+        for _, file in ipairs(ModLuaFileGetAppends("mods/quant.ew/files/api/global_perks.lua")) do
+            local perks = dofile(file)
+            for _, perk in ipairs(perks) do
+                perks_to_ignore[perk] = true
+                global_perks[perk] = true
+                print("registering " .. perk .. " as global")
+                needs_reset = true
+            end
+        end
+        if needs_reset then
+            for peer_id, data in pairs(ctx.players) do
+                if peer_id ~= ctx.my_id then
+                    EntityKill(data.entity)
+                end
+            end
+        end
+        first = false
+    end
+
+    local twwe_enabled = ctx.proxy_opt.global_twwe == true
+    local disabled_str = ctx.proxy_opt.disabled_globals or ""
+    if twwe_enabled ~= applied_global_twwe or disabled_str ~= applied_disabled_globals then
+        applied_global_twwe = twwe_enabled
+        applied_disabled_globals = disabled_str
+        if twwe_enabled then
+            global_perks.EDIT_WANDS_EVERYWHERE = true
+        else
+            global_perks.EDIT_WANDS_EVERYWHERE = nil
+        end
+        for _, perk in ipairs(string_split(disabled_str, ",")) do
+            perk = string.upper(string.match(perk, "^%s*(.-)%s*$"))
+            if perk ~= "" then
+                global_perks[perk] = nil
+                to_spawn[perk] = nil
+            end
+        end
+        if twwe_enabled then
+            backfill_peer_global_perks()
+        end
+    end
+end
+
 local wait_for_globals
 
 function perk_fns.update_perks(perk_data, player_data)
     lazyload()
+    ensure_globals_initialized()
     local entity = player_data.entity
     local current_counts = util.get_ent_variable(entity, "ew_current_perks") or {}
     for perk_id, count in pairs(perk_data) do
@@ -248,65 +332,40 @@ function perk_fns.update_perks_for_entity(perk_data, entity, allow_perk)
     -- util.set_ent_variable(entity, "ew_current_perks", perk_data)
 end
 
-local function string_split(s, splitter)
-    local words = {}
-    if s == nil or splitter == nil or s == "" then
-        return {}
-    end
-    for word in string.gmatch(s, "([^" .. splitter .. "]+)") do
-        table.insert(words, word)
-    end
-    return words
-end
-
-local first = true
-
 function perk_fns.on_world_update()
-    if first then
-        local needs_reset = false
-        for _, file in ipairs(ModLuaFileGetAppends("mods/quant.ew/files/api/global_perks.lua")) do
-            local perks = dofile(file)
-            for _, perk in ipairs(perks) do
-                perks_to_ignore[perk] = true
-                global_perks[perk] = true
-                print("registering " .. perk .. " as global")
-                needs_reset = true
-            end
-        end
-        if needs_reset then
-            for peer_id, data in pairs(ctx.players) do
-                if peer_id ~= ctx.my_id then
-                    EntityKill(data.entity)
-                end
-            end
-        end
-        if ctx.proxy_opt.global_twwe then
-            global_perks.EDIT_WANDS_EVERYWHERE = true
-        end
-        for _, perk in ipairs(string_split(ctx.proxy_opt.disabled_globals, ",")) do
-            perk = string.upper(string.match(perk, "^%s*(.-)%s*$"))
-            if perk ~= "" then
-                global_perks[perk] = nil
-            end
-        end
-        first = false
-    end
+    ensure_globals_initialized()
+    local ent = ctx.my_player and ctx.my_player.entity
     if
         GameGetFrameNum() % 60 == 40
         and (wait_for_globals == nil or GameGetFrameNum() > wait_for_globals)
-        and not EntityHasTag(ctx.my_player.entity, "ew_notplayer")
+        and ent ~= nil
+        and EntityGetIsAlive(ent)
+        and not ctx.my_player.currently_polymorphed
+        and not EntityHasTag(ent, "ew_notplayer")
+        and not EntityHasTag(ent, "heart_statue")
     then
         wait_for_globals = nil
-        for perk_id, num in pairs(to_spawn) do
-            local n = perk_fns.get_my_perks()[perk_id] or 0
-            if num > n then
-                local perk_info = get_perk_with_id(perk_list, perk_id)
-                for _ = 1, num - n do
-                    spawn_perk(perk_info, true)
+        if next(to_spawn) ~= nil then
+            lazyload()
+            local my_perks = perk_fns.get_my_perks()
+            local spawned_all = true
+            for perk_id, num in pairs(to_spawn) do
+                if global_perks[perk_id] then
+                    local n = my_perks[perk_id] or 0
+                    if num > n then
+                        local perk_info = get_perk_with_id(perk_list, perk_id)
+                        for _ = 1, num - n do
+                            if not spawn_perk(perk_info, true) then
+                                spawned_all = false
+                            end
+                        end
+                    end
                 end
             end
+            if spawned_all then
+                to_spawn = {}
+            end
         end
-        to_spawn = {}
     end
 end
 
