@@ -1,17 +1,15 @@
-## Local's Entangled World v1.6.34
+## Local's Entangled World v1.6.35
 
-Continue-save inventory protection, persistent run seeds, and automatic host-to-client seed reconciliation:
+Fungal Shift display, banner, and late-join sync fixes:
 
-- **Fixed Continue wiping inventory items/spells (`ewext`)**:
-  - `entity_sync` (`on_new_entity(..., kill = true)`) no longer kills items or spells inside the local player's inventory (`item_in_my_inventory`) when loading a saved run via **Continue**; stale `ew_des` tags are stripped instead.
-  - Also strips `ew_des` from child spells inside wands when an item is picked up or taken over.
-- **Fixed run seed changing across Save & Quit / proxy restarts / updates**:
-  - Host now persists `RunInfo { seed }` immediately when Noita connects (`on_ms_connection`), drops `ConnectedLobby` before reloading save state in `switch_to_connect()`, and flushes run state cleanly on window close (`on_exit()`).
-  - Random seeds now generate in Noita's native 32-bit range so proxy Save Slot seeds match Noita's pause-menu world seed 1-to-1.
-- **Automatic world seed reconciliation for existing runs**:
-  - When the host loads a saved world whose real `world_seed` differs from the proxy's seed (e.g. an existing run that drifted before `v1.6.34`), the host mod reports the real loaded seed to the host proxy, which updates & persists `RunInfo` and broadcasts `NetMsg::SyncWorldSeed` to all connected clients.
-  - Crash backup matching also checks the backup's real `world_seed` against the reconciled `proxy_seed` so pre-`v1.6.34` backups stay valid.
-- Includes all `v1.6.33`–`v1.6.23` changes (global TWWE late-join fix, Steam lobby invites via `InviteUserToLobby` + `GameRichPresenceJoinRequested`, persistent Steam/GOG mode switching, dead-state `is_dead` crash backup flag, per-player Holy Mountain exit tinkering restriction, auto-disable mod for single-player, Local's Entangled World branding, independent macOS release uploads, and Steam P2P stability).
+- **Fixed Fungal Shift showing `X -> X` (e.g. `Lava -> Lava`)**:
+  - Material names are now resolved and cached *before* `ConvertMaterialEverywhere(mat_from, mat_to)` runs (since Noita overwrites `CellData[mat_from].ui_name` with `mat_to`'s UI name during conversion) across the shifter, remote peers, and late-join sync.
+  - Added `$mat_<raw>` fallback for previously shifted materials so chained shifts still display the original source material name instead of a mutated UI name.
+- **Custom Fungal Shift banner for the shifter too**:
+  - Intercepted vanilla's cryptic `GamePrintImportant` during fungal shifts so the player triggering the shift also sees the custom `"You shifted reality (#N)"` banner with the exact `From -> To` conversion.
+- **Synced `fungal_shift_iteration` on late-join catch-up**:
+  - Host now includes `fungal_shift_iteration` when syncing fungal shifts to late joiners so their shift counter stays aligned with the host instead of resetting back to `#1`.
+- Includes all `v1.6.34`–`v1.6.23` changes (Continue inventory protection, persistent run seeds & automatic host-to-client seed reconciliation, global TWWE late-join fix, Steam lobby invites, persistent Steam/GOG mode switching, dead-state `is_dead` crash backup flag, per-player Holy Mountain exit tinkering restriction, auto-disable mod for single-player, Local's Entangled World branding, independent macOS release uploads, and Steam P2P stability).
 
 ## Installation
 
