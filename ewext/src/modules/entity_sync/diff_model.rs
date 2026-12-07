@@ -2461,7 +2461,10 @@ impl RemoteDiffModel {
         } else if should_send_rotation {
             entity.set_position(cur_x, cur_y, Some(entity_info.r as f64))?;
         }
-        if hover_anim && drifted_far && let Some(com) = item_comp {
+        if hover_anim
+            && drifted_far
+            && let Some(com) = item_comp
+        {
             com.set_spawn_pos((entity_info.x, entity_info.y))?;
         }
         Ok(())
