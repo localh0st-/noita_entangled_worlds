@@ -404,6 +404,9 @@ pub trait LuaGetValue {
     fn size_on_stack() -> i32 {
         1
     }
+    fn accepts_nil() -> bool {
+        false
+    }
 }
 
 impl LuaGetValue for i32 {
@@ -460,6 +463,10 @@ impl LuaGetValue for Option<EntityID> {
             Some(EntityID(ent.try_into()?))
         })
     }
+
+    fn accepts_nil() -> bool {
+        true
+    }
 }
 
 impl LuaGetValue for Option<ComponentID> {
@@ -470,6 +477,10 @@ impl LuaGetValue for Option<ComponentID> {
         } else {
             Some(ComponentID(com.try_into()?))
         })
+    }
+
+    fn accepts_nil() -> bool {
+        true
     }
 }
 
@@ -482,6 +493,10 @@ impl LuaGetValue for Cow<'static, str> {
 impl LuaGetValue for () {
     fn get(_lua: LuaState, _index: i32) -> eyre::Result<Self> {
         Ok(())
+    }
+
+    fn accepts_nil() -> bool {
+        true
     }
 }
 
@@ -517,6 +532,10 @@ impl<T: LuaGetValue> LuaGetValue for Option<T> {
 
     fn size_on_stack() -> i32 {
         1
+    }
+
+    fn accepts_nil() -> bool {
+        true
     }
 }
 

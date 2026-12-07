@@ -1,13 +1,13 @@
-## Local's Entangled World v1.6.36
+## Local's Entangled World v1.6.37
 
-Fix stale component cache `ComponentGetValue2` spam in `ewext`/`noita_api`:
+Fix recurring `ComponentGetValue2` nil-coercion stale component cache bug in `noita_api`/`ewext`:
 
-- **Auto-refresh stale `EntityManager` component snapshots (`noita_api`, `ewext`)**:
-  - Added `EntityHandle::refresh()` and `EntityHandle::evict_other()` so when Noita or a Lua script removes components from a tracked entity outside `EntityManager`, cached component loops (`SpriteComponent` animations on local/remote entities, `ew_synced_var`, `active`, `drops_gold`, `update_pending_authority`, `get_var_or_default_unknown`, die-roll sprites) break on the first missing component ID, rebuild the snapshot from Noita, and retry once instead of spamming `ComponentGetValue2 ... couldn't find component with id` every frame.
-  - Fixed `check_all_phys_init()` refreshing in place rather than calling `clear_current()` while the `EntityHandle` is still active.
-- **Keep `ew_immortal` and dead entities in sync with `EntityManager`**:
-  - Added `ComponentTag::EwImmortal` and routed `ew_immortal` tagging/removal through `EntityHandle` (plus evicting held wands after stripping `ew_immortal` and calling `handle.forget()` on dead entities).
-- Includes all `v1.6.35`–`v1.6.23` changes (Fungal Shift pre-conversion material names, custom banner for shifter, late-join `fungal_shift_iteration` sync, Continue inventory protection, persistent run seeds & automatic host-to-client seed reconciliation, global TWWE late-join fix, Steam lobby invites, persistent Steam/GOG mode switching, dead-state `is_dead` crash backup flag, per-player Holy Mountain exit tinkering restriction, auto-disable mod for single-player, Local's Entangled World branding, independent macOS release uploads, and Steam P2P stability).
+- **Detect `nil` returns from `ComponentGetValue2` / `ComponentObjectGetValue2` (`noita_api`)**:
+  - Previously, `LuaGetValue` silently coerced `nil` into `Ok(false)` / `Ok(0)` / `Ok(0.0)` / `Ok(vec![])` for non-optional primitive and `Vec` fields, so deleted cached components (like `PhysicsBody2Component::m_initialized`, `ItemComponent::play_hover_animation`, `DamageModelComponent::hp`, `StatusEffectDataComponent::stain_effects`, etc.) never returned `Err` and bypassed `EntityManager` stale-cache recovery every frame.
+  - Added `LuaGetValue::accepts_nil()` (`true` only for `Option<...>`, `Option<EntityID>`, `Option<ComponentID>`, and `()`) and returned `Err` on unexpected `nil` in `raw::component_get_value` and `raw::component_object_get_value`.
+- **Auto-refresh and retry on stale component errors (`ewext`)**:
+  - `LocalDiffModel::update_tracked_entities` and `RemoteDiffModel::apply_entities` (`apply_cheap_pos`, `apply_pending_hp`, and `inner`) now refresh the entity's cached snapshot in `EntityManager` and retry once when a component read fails on a live entity, instead of untracking the entity or leaving deleted component IDs cached.
+- Includes all `v1.6.36`–`v1.6.23` changes (stale `EntityManager` loop recovery & `ComponentTag::EwImmortal`, Fungal Shift pre-conversion material names & shifter banner & late-join shift count sync, Continue inventory protection, persistent run seeds & automatic host-to-client seed reconciliation, global TWWE late-join fix, Steam lobby invites, persistent Steam/GOG mode switching, dead-state `is_dead` crash backup flag, per-player Holy Mountain exit tinkering restriction, auto-disable mod for single-player, Local's Entangled World branding, independent macOS release uploads, and Steam P2P stability).
 
 ## Installation
 

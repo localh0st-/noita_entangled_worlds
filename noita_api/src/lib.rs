@@ -782,7 +782,11 @@ pub mod raw {
         lua.push_string(field);
         lua.call(2, T::size_on_stack())
             .wrap_err("Failed to call ComponentGetValue2")?;
-        let ret = T::get(lua, -1);
+        let ret = if !T::accepts_nil() && lua.is_nil_or_none(-T::size_on_stack()) {
+            Err(eyre!("Component {component:?} returned nil for {field}"))
+        } else {
+            T::get(lua, -1)
+        };
         lua.pop_last_n(T::size_on_stack());
         ret.wrap_err_with(|| eyre!("Getting {field} for {component:?}"))
     }
@@ -817,7 +821,13 @@ pub mod raw {
         lua.push_string(field);
         lua.call(3, T::size_on_stack())
             .wrap_err("Failed to call ComponentObjectGetValue2")?;
-        let ret = T::get(lua, -1);
+        let ret = if !T::accepts_nil() && lua.is_nil_or_none(-T::size_on_stack()) {
+            Err(eyre!(
+                "Component {component:?} returned nil for {object}.{field}"
+            ))
+        } else {
+            T::get(lua, -1)
+        };
         lua.pop_last_n(T::size_on_stack());
         ret.wrap_err_with(|| eyre!("Getting {field} from {object} for {component:?}"))
     }
@@ -1384,6 +1394,9 @@ impl EntityManager {
         self.has_ran = false;
         self.bypass_cache = bypass;
     }
+    pub fn is_bypass_cache(&self) -> bool {
+        self.bypass_cache
+    }
     pub fn init_frame_num(&mut self) -> eyre::Result<()> {
         if self.frame_num == -1 {
             self.frame_num = raw::game_get_frame_num()?;
@@ -1468,6 +1481,9 @@ impl EntityHandle<'_> {
     #[inline]
     pub fn entity(&self) -> EntityID {
         self.manager.current_entity
+    }
+    pub fn is_bypass_cache(&self) -> bool {
+        self.manager.bypass_cache
     }
     /// Drops the manager's snapshot of this entity, for when it is being
     /// killed. Consumes the handle so nothing can read the emptied snapshot.

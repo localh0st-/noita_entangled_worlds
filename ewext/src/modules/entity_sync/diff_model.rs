@@ -1503,22 +1503,42 @@ impl LocalDiffModel {
         for (i, (&lid, EntityEntryPair { last, current, gid })) in
             self.entity_entries.iter_mut().skip(start).enumerate()
         {
-            match self
-                .tracker
-                .update_entity(
+            let do_upload = self.upload.contains(&lid) && !self.dont_upload.contains(&lid);
+            let do_transfer = should_transfer && self.wait_to_transfer == 0;
+            let ignore_transfer = !self.dont_save.contains(&lid);
+            let cur = current.as_mut().unwrap();
+            let mut res = self.tracker.update_entity(
+                ctx,
+                *gid,
+                cur,
+                lid,
+                (cam_x, cam_y),
+                do_upload,
+                do_transfer,
+                ignore_transfer,
+                entity_manager,
+                sprite_animations,
+            );
+            if res.is_err()
+                && !entity_manager.is_bypass_cache()
+                && let Ok(ent) = self.tracker.entity_by_lid(lid)
+                && ent.is_alive()
+            {
+                entity_manager.remove_ent(&ent);
+                res = self.tracker.update_entity(
                     ctx,
                     *gid,
-                    current.as_mut().unwrap(),
+                    cur,
                     lid,
                     (cam_x, cam_y),
-                    self.upload.contains(&lid) && !self.dont_upload.contains(&lid),
-                    should_transfer && self.wait_to_transfer == 0,
-                    !self.dont_save.contains(&lid),
+                    do_upload,
+                    do_transfer,
+                    ignore_transfer,
                     entity_manager,
                     sprite_animations,
-                )
-                .wrap_err("Failed to update local entity")
-            {
+                );
+            }
+            match res.wrap_err("Failed to update local entity") {
                 Err(error) => {
                     if let Ok(ent) = self.tracker.entity_by_lid(lid) {
                         entity_manager.remove_ent(&ent);
@@ -2405,6 +2425,48 @@ impl RemoteDiffModel {
         Ok(())
     }
 
+    fn apply_cheap_pos(
+        entity: EntityID,
+        entity_info: &EntityInfo,
+        handle: &EntityHandle<'_>,
+    ) -> eyre::Result<()> {
+        let is_boss = handle.has_tag(const { CachedTag::from_tag("boss_centipede") });
+        if !entity_info.phys.is_empty() && !(entity_info.is_enabled && is_boss) {
+            return Ok(());
+        }
+        let item_comp = handle.try_get_first_component::<ItemComponent>(ComponentTag::None);
+        let hover_anim = item_comp
+            .map(|com| com.play_hover_animation())
+            .transpose()?
+            .unwrap_or(false);
+        let should_send_rotation = if let Some(com) = item_comp {
+            !com.play_spinning_animation()? || hover_anim
+        } else {
+            true
+        };
+        let (cur_x, cur_y) = entity.position()?;
+        let dx = cur_x as f32 - entity_info.x;
+        let dy = cur_y as f32 - entity_info.y;
+        let drifted_far = dx * dx + dy * dy > 36.0;
+        let should_send_position = !hover_anim || drifted_far;
+
+        if should_send_rotation && should_send_position {
+            entity.set_position(
+                entity_info.x as f64,
+                entity_info.y as f64,
+                Some(entity_info.r as f64),
+            )?;
+        } else if should_send_position {
+            entity.set_position(entity_info.x as f64, entity_info.y as f64, None)?;
+        } else if should_send_rotation {
+            entity.set_position(cur_x, cur_y, Some(entity_info.r as f64))?;
+        }
+        if hover_anim && drifted_far && let Some(com) = item_comp {
+            com.set_spawn_pos((entity_info.x, entity_info.y))?;
+        }
+        Ok(())
+    }
+
     /// Returns where the next call should resume, and whether this one ran over
     /// its own budget.
     pub(crate) fn apply_entities(
@@ -2431,47 +2493,19 @@ impl RemoteDiffModel {
                         if end.is_none() && start <= i {
                             end = Some(i);
                         }
-                        if entity_info.phys.is_empty()
-                            || (entity_info.is_enabled
-                                && handle.has_tag(const { CachedTag::from_tag("boss_centipede") }))
-                        {
-                            let item_comp =
-                                handle.try_get_first_component::<ItemComponent>(ComponentTag::None);
-                            let hover_anim = item_comp
-                                .map(|com| com.play_hover_animation())
-                                .transpose()?
-                                .unwrap_or(false);
-                            let should_send_rotation = if let Some(com) = item_comp {
-                                !com.play_spinning_animation()? || hover_anim
+                        if let Err(s) = Self::apply_cheap_pos(*entity, entity_info, &handle) {
+                            let retry = if !handle.is_bypass_cache() && entity.is_alive() {
+                                match handle.refresh() {
+                                    Ok(()) => Self::apply_cheap_pos(*entity, entity_info, &handle),
+                                    Err(e) => Err(e),
+                                }
                             } else {
-                                true
+                                Err(s)
                             };
-                            let (cur_x, cur_y) = entity.position()?;
-                            let drifted_far = (cur_x as f32 - entity_info.x).powi(2)
-                                + (cur_y as f32 - entity_info.y).powi(2)
-                                > 36.0;
-                            let should_send_position = !hover_anim || drifted_far;
-
-                            if should_send_rotation && should_send_position {
-                                entity.set_position(
-                                    entity_info.x as f64,
-                                    entity_info.y as f64,
-                                    Some(entity_info.r as f64),
-                                )?;
-                            } else if should_send_position {
-                                entity.set_position(
-                                    entity_info.x as f64,
-                                    entity_info.y as f64,
-                                    None,
-                                )?;
-                            } else if should_send_rotation {
-                                entity.set_position(cur_x, cur_y, Some(entity_info.r as f64))?;
-                            }
-                            if hover_anim
-                                && drifted_far
-                                && let Some(com) = item_comp
-                            {
-                                com.set_spawn_pos((entity_info.x, entity_info.y))?;
+                            if let Err(s) = retry {
+                                handle.forget();
+                                print_error(s)?;
+                                continue;
                             }
                         }
                         // The point of keeping this branch cheap is that it still
@@ -2481,11 +2515,35 @@ impl RemoteDiffModel {
                         // with `inner`: one entity with a stale damage model must
                         // not cost the peers behind it their whole frame.
                         if let Err(s) = Self::apply_pending_hp(entity_info, &handle) {
-                            handle.forget();
-                            print_error(s)?
+                            let retry = if !handle.is_bypass_cache() && entity.is_alive() {
+                                match handle.refresh() {
+                                    Ok(()) => Self::apply_pending_hp(entity_info, &handle),
+                                    Err(e) => Err(e),
+                                }
+                            } else {
+                                Err(s)
+                            };
+                            if let Err(s) = retry {
+                                handle.forget();
+                                print_error(s)?;
+                            }
                         }
                     } else {
-                        match self.inner(ctx, entity_info, lid, &mut handle, sprite_animations) {
+                        let mut res =
+                            self.inner(ctx, entity_info, lid, &mut handle, sprite_animations);
+                        if res.is_err() && !handle.is_bypass_cache() && entity.is_alive() {
+                            res = match handle.refresh() {
+                                Ok(()) => self.inner(
+                                    ctx,
+                                    entity_info,
+                                    lid,
+                                    &mut handle,
+                                    sprite_animations,
+                                ),
+                                Err(e) => Err(e),
+                            };
+                        }
+                        match res {
                             Ok(Some(lid)) => to_remove.push(lid),
                             Err(s) => {
                                 handle.forget();
