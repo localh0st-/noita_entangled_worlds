@@ -461,9 +461,8 @@ impl LocalDiffModelTracker {
             if let Some(wand) = inv.m_actual_active_item()? {
                 if info.wand.is_none() {
                     info.wand = if wand.is_alive() {
-                        if wand.remove_all_components_of_type::<LuaComponent>(Some(
-                            "ew_immortal".into(),
-                        ))? {
+                        let tag = Some("ew_immortal".into());
+                        if wand.remove_all_components_of_type::<LuaComponent>(tag)? {
                             handle.evict_other(&wand);
                         }
                         let r = wand.rotation()?;
@@ -501,10 +500,8 @@ impl LocalDiffModelTracker {
                 Ok(v) => v == 1,
                 Err(_) => {
                     handle.refresh()?;
-                    handle
-                        .get_var(const { VarName::from_str("active") })
-                        .and_then(|v| v.value_int().ok())
-                        == Some(1)
+                    let var = handle.get_var(const { VarName::from_str("active") });
+                    var.and_then(|v| v.value_int().ok()) == Some(1)
                 }
             },
             None => false,
@@ -684,12 +681,12 @@ impl LocalDiffModelTracker {
             info.facing_direction = (sx.is_sign_positive(), sy.is_sign_positive());
             let mut collect_animations = |h: &EntityHandle<'_>| {
                 let mut anims = Vec::new();
-                for sprite in h.iter_all_components_of_type::<SpriteComponent>(ComponentTag::None) {
-                    let Ok(file) = sprite.image_file() else {
+                for s in h.iter_all_components_of_type::<SpriteComponent>(ComponentTag::None) {
+                    let Ok(file) = s.image_file() else {
                         return (anims, true);
                     };
                     if file.ends_with(".xml") {
-                        let Ok(animation) = sprite.rect_animation() else {
+                        let Ok(animation) = s.rect_animation() else {
                             return (anims, true);
                         };
                         if let Ok(idx) = sprite_animations.index_of(file, &animation) {
@@ -733,9 +730,10 @@ impl LocalDiffModelTracker {
 
         let collect_synced_vars = |h: &EntityHandle<'_>| {
             let mut vars = Vec::new();
-            for a in h.iter_all_components_of_type_including_disabled::<VariableStorageComponent>(
-                const { ComponentTag::from_str("ew_synced_var") },
-            ) {
+            let tag = const { ComponentTag::from_str("ew_synced_var") };
+            let it =
+                h.iter_all_components_of_type_including_disabled::<VariableStorageComponent>(tag);
+            for a in it {
                 let Ok(name) = a.name() else {
                     return (vars, true);
                 };
@@ -1013,9 +1011,8 @@ impl LocalDiffModel {
         entity_manager: &mut EntityManager,
     ) -> eyre::Result<Lid> {
         let mut handle = entity_manager.handle(entity)?;
-        let had_immortal = handle.remove_all_components_of_type::<LuaComponent>(
-            const { ComponentTag::from_str("ew_immortal") },
-        )?;
+        let tag = const { ComponentTag::from_str("ew_immortal") };
+        let had_immortal = handle.remove_all_components_of_type::<LuaComponent>(tag)?;
         if had_immortal
             && let Some(damage) = handle
                 .try_get_first_component_including_disabled::<DamageModelComponent>(
@@ -1966,9 +1963,8 @@ impl RemoteDiffModel {
             if let Some(var) = handle.get_var(const { VarName::from_str("ew_gid_lid") }) {
                 var.set_value_bool(true)?;
             }
-            handle.remove_all_components_of_type::<LuaComponent>(
-                const { ComponentTag::from_str("ew_immortal") },
-            )?;
+            let tag = const { ComponentTag::from_str("ew_immortal") };
+            handle.remove_all_components_of_type::<LuaComponent>(tag)?;
             with_entity_scripts(handle, |luac| {
                 luac.set_script_throw_item(
                     "mods/quant.ew/files/system/entity_sync_helper/item_notify.lua".into(),
@@ -2033,10 +2029,8 @@ impl RemoteDiffModel {
                     handle.remove_component(lua)?;
                 }
                 let immortal = handle.add_component::<LuaComponent>()?;
-                handle.add_component_tag(
-                    immortal,
-                    const { ComponentTag::from_str("ew_immortal") },
-                )?;
+                let tag = const { ComponentTag::from_str("ew_immortal") };
+                handle.add_component_tag(immortal, tag)?;
                 immortal.set_script_damage_about_to_be_received(
                     "mods/quant.ew/files/system/entity_sync_helper/immortal.lua".into(),
                 )?;
@@ -2235,10 +2229,9 @@ impl RemoteDiffModel {
             if is_rolling == 1 {
                 if var.value_int()? == 0 {
                     var.set_value_int(4)?;
+                    let none = ComponentTag::None;
                     let mut stale = false;
-                    for s in
-                        handle.iter_all_components_of_type::<SpriteComponent>(ComponentTag::None)
-                    {
+                    for s in handle.iter_all_components_of_type::<SpriteComponent>(none) {
                         if s.set_rect_animation("roll".into()).is_err() {
                             stale = true;
                             break;
@@ -2246,9 +2239,7 @@ impl RemoteDiffModel {
                     }
                     if stale {
                         handle.refresh()?;
-                        for s in handle
-                            .iter_all_components_of_type::<SpriteComponent>(ComponentTag::None)
-                        {
+                        for s in handle.iter_all_components_of_type::<SpriteComponent>(none) {
                             let _ = s.set_rect_animation("roll".into());
                         }
                     }
@@ -2272,12 +2263,12 @@ impl RemoteDiffModel {
         } else {
             let collect_xml_sprites = |h: &EntityHandle<'_>| {
                 let mut res: Vec<(SpriteComponent, Cow<'static, str>)> = Vec::new();
-                for sprite in h.iter_all_components_of_type::<SpriteComponent>(ComponentTag::None) {
-                    let Ok(file) = sprite.image_file() else {
+                for s in h.iter_all_components_of_type::<SpriteComponent>(ComponentTag::None) {
+                    let Ok(file) = s.image_file() else {
                         return (res, true);
                     };
                     if file.ends_with(".xml") {
-                        res.push((sprite, file));
+                        res.push((s, file));
                     }
                 }
                 (res, false)
@@ -2289,9 +2280,8 @@ impl RemoteDiffModel {
             } else {
                 sprites
             };
-            for ((sprite, file), animation) in
-                sprites.into_iter().zip(entity_info.animations.iter())
-            {
+            let pairs = sprites.into_iter().zip(entity_info.animations.iter());
+            for ((sprite, file), animation) in pairs {
                 sprite.set_special_scale_x(if entity_info.facing_direction.0 {
                     1.0
                 } else {
