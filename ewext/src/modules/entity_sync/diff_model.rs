@@ -404,6 +404,7 @@ impl LocalDiffModelTracker {
         let mut handle = entity_manager.handle(entity)?;
 
         if !entity.is_alive() {
+            handle.forget();
             if self.got_polied.remove(&gid) {
                 self.pending_removal.push(lid);
             } else if self.global_entities.remove(&entity)
@@ -460,9 +461,11 @@ impl LocalDiffModelTracker {
             if let Some(wand) = inv.m_actual_active_item()? {
                 if info.wand.is_none() {
                     info.wand = if wand.is_alive() {
-                        wand.remove_all_components_of_type::<LuaComponent>(Some(
+                        if wand.remove_all_components_of_type::<LuaComponent>(Some(
                             "ew_immortal".into(),
-                        ))?;
+                        ))? {
+                            handle.evict_other(&wand);
+                        }
                         let r = wand.rotation()?;
                         info.wand_rotation = r as f32;
                         if let Some(Some(gid)) = wand
@@ -493,16 +496,26 @@ impl LocalDiffModelTracker {
         // is switched on from Lua - sampo_pickup.lua starts Kolmi's fight and
         // orb_07_pitcheck_a.lua arms the pit trigger - so the cache would keep
         // reporting neither as started.
+        let active = match handle.get_var(const { VarName::from_str("active") }) {
+            Some(var) => match var.value_int() {
+                Ok(v) => v == 1,
+                Err(_) => {
+                    handle.refresh()?;
+                    handle
+                        .get_var(const { VarName::from_str("active") })
+                        .and_then(|v| v.value_int().ok())
+                        == Some(1)
+                }
+            },
+            None => false,
+        };
         info.is_enabled = (handle.has_tag(const { CachedTag::from_tag("boss_centipede") })
             && entity
                 .try_get_first_component::<BossHealthBarComponent>(Some(
                     "disabled_at_start".into(),
                 ))?
                 .is_some())
-            || handle
-                .get_var(const { VarName::from_str("active") })
-                .map(|var| var.value_int().unwrap_or(0) == 1)
-                .unwrap_or(false)
+            || active
             || (handle.has_tag(const { CachedTag::from_tag("pitcheck_b") })
                 && entity
                     .try_get_first_component::<LuaComponent>(Some("disabled".into()))?
@@ -668,19 +681,31 @@ impl LocalDiffModelTracker {
                 info.ai_rotation = ai.m_ranged_attack_current_aim_angle()?;
             }
         } else {
-            let sprites = handle.iter_all_components_of_type::<SpriteComponent>(ComponentTag::None);
             info.facing_direction = (sx.is_sign_positive(), sy.is_sign_positive());
-            info.animations = sprites
-                .filter_map(|sprite| {
-                    let file = sprite.image_file().ok()?;
+            let mut collect_animations = |h: &EntityHandle<'_>| {
+                let mut anims = Vec::new();
+                for sprite in h.iter_all_components_of_type::<SpriteComponent>(ComponentTag::None) {
+                    let Ok(file) = sprite.image_file() else {
+                        return (anims, true);
+                    };
                     if file.ends_with(".xml") {
-                        let animation = sprite.rect_animation().unwrap_or("".into());
-                        sprite_animations.index_of(file, &animation).ok()
-                    } else {
-                        None
+                        let Ok(animation) = sprite.rect_animation() else {
+                            return (anims, true);
+                        };
+                        if let Ok(idx) = sprite_animations.index_of(file, &animation) {
+                            anims.push(idx);
+                        }
                     }
-                })
-                .collect();
+                }
+                (anims, false)
+            };
+            let (anims, stale) = collect_animations(&handle);
+            info.animations = if stale {
+                handle.refresh()?;
+                collect_animations(&handle).0
+            } else {
+                anims
+            };
             if let Some(ai) =
                 handle.try_get_first_component::<AnimalAIComponent>(ComponentTag::None)
                 && ai.attack_ranged_use_laser_sight()?
@@ -706,20 +731,37 @@ impl LocalDiffModelTracker {
             }
         }
 
-        info.synced_var = handle
-            .iter_all_components_of_type_including_disabled::<VariableStorageComponent>(
+        let collect_synced_vars = |h: &EntityHandle<'_>| {
+            let mut vars = Vec::new();
+            for a in h.iter_all_components_of_type_including_disabled::<VariableStorageComponent>(
                 const { ComponentTag::from_str("ew_synced_var") },
-            )
-            .filter_map(|a| {
-                Some((
-                    a.name().ok()?.to_string(),
-                    a.value_string().ok()?.to_string(),
-                    a.value_int().ok()?,
-                    a.value_float().ok()?,
-                    a.value_bool().ok()?,
-                ))
-            })
-            .collect::<Vec<(String, String, i32, f32, bool)>>();
+            ) {
+                let Ok(name) = a.name() else {
+                    return (vars, true);
+                };
+                let Ok(s) = a.value_string() else {
+                    return (vars, true);
+                };
+                let Ok(i) = a.value_int() else {
+                    return (vars, true);
+                };
+                let Ok(f) = a.value_float() else {
+                    return (vars, true);
+                };
+                let Ok(b) = a.value_bool() else {
+                    return (vars, true);
+                };
+                vars.push((name.to_string(), s.to_string(), i, f, b));
+            }
+            (vars, false)
+        };
+        let (vars, stale) = collect_synced_vars(&handle);
+        info.synced_var = if stale {
+            handle.refresh()?;
+            collect_synced_vars(&handle).0
+        } else {
+            vars
+        };
         if ignore_transfer {
             // Check if entity went out of range, remove and release authority if it did.
             let is_beyond_authority = (x as f32 - cam_pos.0).powi(2)
@@ -970,9 +1012,10 @@ impl LocalDiffModel {
         gid: Gid,
         entity_manager: &mut EntityManager,
     ) -> eyre::Result<Lid> {
-        let had_immortal =
-            entity.remove_all_components_of_type::<LuaComponent>(Some("ew_immortal".into()))?;
         let mut handle = entity_manager.handle(entity)?;
+        let had_immortal = handle.remove_all_components_of_type::<LuaComponent>(
+            const { ComponentTag::from_str("ew_immortal") },
+        )?;
         if had_immortal
             && let Some(damage) = handle
                 .try_get_first_component_including_disabled::<DamageModelComponent>(
@@ -1086,25 +1129,50 @@ impl LocalDiffModel {
                 .try_get_first_component::<StreamingKeepAliveComponent>(ComponentTag::None)
                 .is_some();
 
-        let drops_gold = (handle
-            .iter_all_components_of_type::<LuaComponent>(ComponentTag::None)
-            .any(|lua| {
-                lua.script_death().ok() == Some("data/scripts/items/drop_money.lua".into())
-            })
-            && handle
-                .iter_all_components_of_type::<VariableStorageComponent>(ComponentTag::None)
-                .all(|var| !var.has_tag("no_gold_drop")))
-            || (handle.has_tag(const { CachedTag::from_tag("boss_dragon") })
-                && handle
-                    .iter_all_components_of_type::<LuaComponent>(ComponentTag::None)
-                    .any(|lua| {
-                        lua.script_death().ok()
-                            == Some("data/scripts/animals/boss_dragon_death.lua".into())
-                    }))
-            || handle
-                .get_var(const { VarName::from_str("throw_time") })
-                .map(|v| v.value_int().ok() != Some(-1))
-                .unwrap_or(false);
+        let check_drops_gold = |h: &EntityHandle<'_>| {
+            let mut has_drop_money = false;
+            for lua in h.iter_all_components_of_type::<LuaComponent>(ComponentTag::None) {
+                match lua.script_death() {
+                    Ok(s) if s == "data/scripts/items/drop_money.lua" => {
+                        has_drop_money = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => return (false, true),
+                }
+            }
+            if has_drop_money
+                && h.iter_all_components_of_type::<VariableStorageComponent>(ComponentTag::None)
+                    .all(|var| !var.has_tag("no_gold_drop"))
+            {
+                return (true, false);
+            }
+            if h.has_tag(const { CachedTag::from_tag("boss_dragon") }) {
+                for lua in h.iter_all_components_of_type::<LuaComponent>(ComponentTag::None) {
+                    match lua.script_death() {
+                        Ok(s) if s == "data/scripts/animals/boss_dragon_death.lua" => {
+                            return (true, false);
+                        }
+                        Ok(_) => {}
+                        Err(_) => return (false, true),
+                    }
+                }
+            }
+            if let Some(v) = h.get_var(const { VarName::from_str("throw_time") }) {
+                match v.value_int() {
+                    Ok(val) => return (val != -1, false),
+                    Err(_) => return (false, true),
+                }
+            }
+            (false, false)
+        };
+        let (dg, stale) = check_drops_gold(&handle);
+        let drops_gold = if stale {
+            handle.refresh()?;
+            check_drops_gold(&handle).0
+        } else {
+            dg
+        };
 
         // Registration is committed only here, once everything fallible above
         // has succeeded. The maps have to agree: a lid in `tracked` but not in
@@ -1324,11 +1392,25 @@ impl LocalDiffModel {
                 damage.set_hp(entity_data.hp as f64)?;
             }
             if !entity_data.drops_gold {
-                let n = handle
-                    .iter_all_components_of_type::<LuaComponent>(ComponentTag::None)
-                    .find(|lua| {
-                        lua.script_death().ok() == Some("data/scripts/items/drop_money.lua".into())
-                    });
+                let find_drop_money = |h: &EntityHandle<'_>| {
+                    for lua in h.iter_all_components_of_type::<LuaComponent>(ComponentTag::None) {
+                        match lua.script_death() {
+                            Ok(s) if s == "data/scripts/items/drop_money.lua" => {
+                                return (Some(lua), false);
+                            }
+                            Ok(_) => {}
+                            Err(_) => return (None, true),
+                        }
+                    }
+                    (None, false)
+                };
+                let (n, stale) = find_drop_money(&handle);
+                let n = if stale {
+                    handle.refresh()?;
+                    find_drop_money(&handle).0
+                } else {
+                    n
+                };
                 if let Some(lua) = n {
                     handle.remove_component(lua)?
                 }
@@ -1884,7 +1966,9 @@ impl RemoteDiffModel {
             if let Some(var) = handle.get_var(const { VarName::from_str("ew_gid_lid") }) {
                 var.set_value_bool(true)?;
             }
-            entity.remove_all_components_of_type::<LuaComponent>(Some("ew_immortal".into()))?;
+            handle.remove_all_components_of_type::<LuaComponent>(
+                const { ComponentTag::from_str("ew_immortal") },
+            )?;
             with_entity_scripts(handle, |luac| {
                 luac.set_script_throw_item(
                     "mods/quant.ew/files/system/entity_sync_helper/item_notify.lua".into(),
@@ -1949,7 +2033,10 @@ impl RemoteDiffModel {
                     handle.remove_component(lua)?;
                 }
                 let immortal = handle.add_component::<LuaComponent>()?;
-                immortal.add_tag("ew_immortal")?;
+                handle.add_component_tag(
+                    immortal,
+                    const { ComponentTag::from_str("ew_immortal") },
+                )?;
                 immortal.set_script_damage_about_to_be_received(
                     "mods/quant.ew/files/system/entity_sync_helper/immortal.lua".into(),
                 )?;
@@ -2148,11 +2235,23 @@ impl RemoteDiffModel {
             if is_rolling == 1 {
                 if var.value_int()? == 0 {
                     var.set_value_int(4)?;
-                    handle
-                        .iter_all_components_of_type::<SpriteComponent>(ComponentTag::None)
-                        .for_each(|s| {
+                    let mut stale = false;
+                    for s in
+                        handle.iter_all_components_of_type::<SpriteComponent>(ComponentTag::None)
+                    {
+                        if s.set_rect_animation("roll".into()).is_err() {
+                            stale = true;
+                            break;
+                        }
+                    }
+                    if stale {
+                        handle.refresh()?;
+                        for s in handle
+                            .iter_all_components_of_type::<SpriteComponent>(ComponentTag::None)
+                        {
                             let _ = s.set_rect_animation("roll".into());
-                        })
+                        }
+                    }
                 } else if var.value_int()? == 8 {
                     let (x, y) = entity.position()?;
                     if !EntityID::get_in_radius_with_tag(x, y, 480.0, "player_unit")?.is_empty() {
@@ -2171,15 +2270,27 @@ impl RemoteDiffModel {
             ai.set_ai_state(entity_info.ai_state)?;
             ai.set_m_ranged_attack_current_aim_angle(entity_info.ai_rotation)?;
         } else {
-            let sprites = handle.iter_all_components_of_type::<SpriteComponent>(ComponentTag::None);
-            for (sprite, animation) in sprites
-                .filter(|sprite| {
-                    sprite
-                        .image_file()
-                        .map(|c| c.ends_with(".xml"))
-                        .unwrap_or(false)
-                })
-                .zip(entity_info.animations.iter())
+            let collect_xml_sprites = |h: &EntityHandle<'_>| {
+                let mut res: Vec<(SpriteComponent, Cow<'static, str>)> = Vec::new();
+                for sprite in h.iter_all_components_of_type::<SpriteComponent>(ComponentTag::None) {
+                    let Ok(file) = sprite.image_file() else {
+                        return (res, true);
+                    };
+                    if file.ends_with(".xml") {
+                        res.push((sprite, file));
+                    }
+                }
+                (res, false)
+            };
+            let (sprites, stale) = collect_xml_sprites(handle);
+            let sprites = if stale {
+                handle.refresh()?;
+                collect_xml_sprites(handle).0
+            } else {
+                sprites
+            };
+            for ((sprite, file), animation) in
+                sprites.into_iter().zip(entity_info.animations.iter())
             {
                 sprite.set_special_scale_x(if entity_info.facing_direction.0 {
                     1.0
@@ -2194,7 +2305,7 @@ impl RemoteDiffModel {
                 if *animation == u16::MAX {
                     continue;
                 }
-                if let Some(ani) = sprite_animations.name_at(sprite.image_file()?, *animation)? {
+                if let Some(ani) = sprite_animations.name_at(file, *animation)? {
                     sprite.set_rect_animation(ani.into())?;
                     sprite.set_next_rect_animation(ani.into())?;
                 }
@@ -2771,7 +2882,7 @@ pub fn init_remote_entity(
         handle.remove_component(lua)?;
     }
     let immortal = handle.add_component::<LuaComponent>()?;
-    immortal.add_tag("ew_immortal")?;
+    handle.add_component_tag(immortal, const { ComponentTag::from_str("ew_immortal") })?;
     immortal.set_script_damage_about_to_be_received(
         "mods/quant.ew/files/system/entity_sync_helper/immortal.lua".into(),
     )?;

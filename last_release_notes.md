@@ -1,15 +1,13 @@
-## Local's Entangled World v1.6.35
+## Local's Entangled World v1.6.36
 
-Fungal Shift display, banner, and late-join sync fixes:
+Fix stale component cache `ComponentGetValue2` spam in `ewext`/`noita_api`:
 
-- **Fixed Fungal Shift showing `X -> X` (e.g. `Lava -> Lava`)**:
-  - Material names are now resolved and cached *before* `ConvertMaterialEverywhere(mat_from, mat_to)` runs (since Noita overwrites `CellData[mat_from].ui_name` with `mat_to`'s UI name during conversion) across the shifter, remote peers, and late-join sync.
-  - Added `$mat_<raw>` fallback for previously shifted materials so chained shifts still display the original source material name instead of a mutated UI name.
-- **Custom Fungal Shift banner for the shifter too**:
-  - Intercepted vanilla's cryptic `GamePrintImportant` during fungal shifts so the player triggering the shift also sees the custom `"You shifted reality (#N)"` banner with the exact `From -> To` conversion.
-- **Synced `fungal_shift_iteration` on late-join catch-up**:
-  - Host now includes `fungal_shift_iteration` when syncing fungal shifts to late joiners so their shift counter stays aligned with the host instead of resetting back to `#1`.
-- Includes all `v1.6.34`–`v1.6.23` changes (Continue inventory protection, persistent run seeds & automatic host-to-client seed reconciliation, global TWWE late-join fix, Steam lobby invites, persistent Steam/GOG mode switching, dead-state `is_dead` crash backup flag, per-player Holy Mountain exit tinkering restriction, auto-disable mod for single-player, Local's Entangled World branding, independent macOS release uploads, and Steam P2P stability).
+- **Auto-refresh stale `EntityManager` component snapshots (`noita_api`, `ewext`)**:
+  - Added `EntityHandle::refresh()` and `EntityHandle::evict_other()` so when Noita or a Lua script removes components from a tracked entity outside `EntityManager`, cached component loops (`SpriteComponent` animations on local/remote entities, `ew_synced_var`, `active`, `drops_gold`, `update_pending_authority`, `get_var_or_default_unknown`, die-roll sprites) break on the first missing component ID, rebuild the snapshot from Noita, and retry once instead of spamming `ComponentGetValue2 ... couldn't find component with id` every frame.
+  - Fixed `check_all_phys_init()` refreshing in place rather than calling `clear_current()` while the `EntityHandle` is still active.
+- **Keep `ew_immortal` and dead entities in sync with `EntityManager`**:
+  - Added `ComponentTag::EwImmortal` and routed `ew_immortal` tagging/removal through `EntityHandle` (plus evicting held wands after stripping `ew_immortal` and calling `handle.forget()` on dead entities).
+- Includes all `v1.6.35`–`v1.6.23` changes (Fungal Shift pre-conversion material names, custom banner for shifter, late-join `fungal_shift_iteration` sync, Continue inventory protection, persistent run seeds & automatic host-to-client seed reconciliation, global TWWE late-join fix, Steam lobby invites, persistent Steam/GOG mode switching, dead-state `is_dead` crash backup flag, per-player Holy Mountain exit tinkering restriction, auto-disable mod for single-player, Local's Entangled World branding, independent macOS release uploads, and Steam P2P stability).
 
 ## Installation
 

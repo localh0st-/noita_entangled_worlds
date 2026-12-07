@@ -1175,6 +1175,7 @@ pub enum ComponentTag {
     ShopCost,
     Character,
     EwDesLua,
+    EwImmortal,
     None,
 }
 impl ComponentTag {
@@ -1189,6 +1190,7 @@ impl ComponentTag {
             b"shop_cost" => Self::ShopCost,
             b"character" => Self::Character,
             b"ew_des_lua" => Self::EwDesLua,
+            b"ew_immortal" => Self::EwImmortal,
             _ => unreachable!(),
         }
     }
@@ -1203,6 +1205,7 @@ impl ComponentTag {
             Self::ShopCost => "shop_cost",
             Self::Character => "character",
             Self::EwDesLua => "ew_des_lua",
+            Self::EwImmortal => "ew_immortal",
             Self::None => "",
         }
     }
@@ -1261,7 +1264,8 @@ impl ComponentData {
             ComponentTag::EnabledAtStart,
             ComponentTag::ShopCost,
             ComponentTag::Character,
-            ComponentTag::EwDesLua
+            ComponentTag::EwDesLua,
+            ComponentTag::EwImmortal
         );
         ComponentData {
             id,
@@ -1470,6 +1474,23 @@ impl EntityHandle<'_> {
     pub fn forget(self) {
         self.manager.clear_current();
     }
+    /// Rebuilds the cached snapshot for this entity from Noita when an engine
+    /// or Lua script may have added or removed components outside `EntityManager`.
+    pub fn refresh(&mut self) -> eyre::Result<()> {
+        if self.manager.bypass_cache {
+            return Ok(());
+        }
+        let data = EntityData::new(self.entity())?;
+        self.manager.current_data = data;
+        Ok(())
+    }
+    /// Removes another entity's snapshot from the manager's cache without
+    /// dropping this handle (e.g. after mutating a child or held item directly).
+    pub fn evict_other(&mut self, ent: &EntityID) {
+        if self.manager.current_entity != *ent {
+            self.manager.cache.remove(ent);
+        }
+    }
     pub fn frame_num(&self) -> i32 {
         self.manager.frame_num
     }
@@ -1517,9 +1538,12 @@ impl EntityHandle<'_> {
             }
         }
         if stale {
-            let ent = self.entity();
-            self.manager.clear_current();
-            return ent.check_all_phys_init();
+            self.refresh()?;
+            for phys_c in self.iter_mut_all_components_of_type::<PhysicsBody2Component>() {
+                if !PhysicsBody2Component::from(phys_c.id).m_initialized()? {
+                    return Ok(false);
+                }
+            }
         }
         self.manager.current_data.phys_init = true;
         Ok(true)
@@ -1735,24 +1759,30 @@ impl EntityHandle<'_> {
             }
         })
     }
+    fn find_var_unknown(&self, name: &str) -> (Option<VariableStorageComponent>, bool) {
+        let mut stale = false;
+        for var in
+            self.iter_all_components_of_type_including_disabled_raw::<VariableStorageComponent>()
+        {
+            if var.name == VarName::Unknown {
+                let var = VariableStorageComponent::from(var.id);
+                match var.name() {
+                    Ok(n) if n == name => return (Some(var), false),
+                    Ok(_) => {}
+                    Err(_) => {
+                        stale = true;
+                        break;
+                    }
+                }
+            }
+        }
+        (None, stale)
+    }
     pub fn get_var_unknown(&self, name: &str) -> Option<VariableStorageComponent> {
         if self.manager.bypass_cache {
             return self.entity().get_var(name);
         }
-        let mut i =
-            self.iter_all_components_of_type_including_disabled_raw::<VariableStorageComponent>();
-        i.find_map(|var| {
-            if var.name == VarName::Unknown {
-                let var = VariableStorageComponent::from(var.id);
-                if var.name().unwrap_or_default() == name {
-                    Some(var)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        })
+        self.find_var_unknown(name).0
     }
     pub fn get_var_or_default(&mut self, name: VarName) -> eyre::Result<VariableStorageComponent> {
         if self.manager.bypass_cache {
@@ -1773,13 +1803,19 @@ impl EntityHandle<'_> {
         if self.manager.bypass_cache {
             return self.entity().get_var_or_default(name);
         }
-        if let Some(var) = self.get_var_unknown(name) {
-            Ok(var)
-        } else {
-            let var = self.add_component_var::<VariableStorageComponent>(VarName::Unknown)?;
-            var.set_name(name.into())?;
-            Ok(var)
+        let (found, stale) = self.find_var_unknown(name);
+        if let Some(var) = found {
+            return Ok(var);
         }
+        if stale {
+            self.refresh()?;
+            if let (Some(var), _) = self.find_var_unknown(name) {
+                return Ok(var);
+            }
+        }
+        let var = self.add_component_var::<VariableStorageComponent>(VarName::Unknown)?;
+        var.set_name(name.into())?;
+        Ok(var)
     }
     pub fn add_lua_init_component<C: Component>(&mut self, file: &str) -> eyre::Result<C> {
         if self.manager.bypass_cache {
