@@ -1815,7 +1815,11 @@ impl LocalDiffModel {
         if let Ok(entity) = self.tracker.entity_by_lid(lid) {
             if info.current.as_ref().unwrap().kind == EntityKind::Item {
                 self.tracker.pending_localize.push((lid, source));
-                safe_entitykill(entity_manager.handle(entity)?);
+                if entity.is_alive() {
+                    safe_entitykill(entity_manager.handle(entity)?);
+                } else {
+                    entity_manager.remove_ent(&entity);
+                }
                 // "Untrack" entity
                 self.tracker.tracked.remove_by_left(&lid);
                 if let Some(gid) = self.entity_entries.remove(&lid).map(|e| e.gid) {
@@ -1893,16 +1897,20 @@ impl RemoteDiffModel {
         let mut dont_kill = Vec::with_capacity(self.waiting_for_lid.len());
         for info in diff {
             if let Some(ent) = self.waiting_for_lid.remove(&info.gid) {
-                self.tracked.insert(info.lid, ent);
-                let _ = init_remote_entity(
-                    ent,
-                    Some(info.lid),
-                    Some(info.gid),
-                    false,
-                    self.shared_gold_drops,
-                    entity_manager,
-                );
-                dont_kill.push(ent);
+                if ent.is_alive() {
+                    self.tracked.insert(info.lid, ent);
+                    let _ = init_remote_entity(
+                        ent,
+                        Some(info.lid),
+                        Some(info.gid),
+                        false,
+                        self.shared_gold_drops,
+                        entity_manager,
+                    );
+                    dont_kill.push(ent);
+                } else {
+                    entity_manager.remove_ent(&ent);
+                }
             }
             self.lid_to_gid.insert(info.lid, info.gid);
             self.entity_infos.insert(info.lid, info.info);
@@ -1925,7 +1933,11 @@ impl RemoteDiffModel {
                     if let Some((_, entity)) = self.tracked.remove_by_left(&lid)
                         && peer_id != my_peer_id()
                     {
-                        safe_entitykill(entity_manager.handle(entity)?);
+                        if entity.is_alive() {
+                            safe_entitykill(entity_manager.handle(entity)?);
+                        } else {
+                            entity_manager.remove_ent(&entity);
+                        }
                     }
                     self.entity_infos.remove(&lid);
                     ent_data = empty_data;
@@ -2794,6 +2806,10 @@ pub fn init_remote_entity(
     shared_gold_drops: bool,
     entity_manager: &mut EntityManager,
 ) -> eyre::Result<()> {
+    if !entity.is_alive() {
+        entity_manager.remove_ent(&entity);
+        return Ok(());
+    }
     if entity.has_tag("player_unit") {
         entity.kill();
         entity_manager.remove_ent(&entity);

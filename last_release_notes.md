@@ -1,13 +1,11 @@
-## Local's Entangled World v1.6.38
+## Local's Entangled World v1.6.39
 
-Fix Chaos Die & Greed Die breaking in multiplayer:
+Fix `EntityAddComponent2` dead-entity errors in `ewext.netmanager_recv`:
 
-- **Fixed recursive `shoot_projectile` wrapper & stale `entity_id` closure (`quant.ew`)**:
-  - `die_status.lua` / `greed_die_status.lua` run every 5 frames in Noita's shared `LuaComponent` VM; previously `dice.lua` re-wrapped the global `shoot_projectile` every 5 frames capturing a stale `entity_id`, which quickly caused all Chaos/Greed Die effects to either get silently blocked (once any prior die died/unloaded/belonged to a teammate) or hit a Lua stack overflow.
-  - Now caches `_ew_orig_shoot_projectile` once, checks `util.do_i_own(who_shot)` on the live shooter argument, and preserves the spawned entity return value.
-- **Fixed shooting & Telekinetic Kicking a teammate's Chaos/Greed Die**:
-  - `append_die_roll.lua` now forwards both `kick` (including Telekinetic Kick) and `damage_received` to the die's owner via `rpc.roll_die`, which directly triggers the roll state and animation without re-executing `die_roll.lua` in the mod's global environment.
-- Includes all `v1.6.37`–`v1.6.23` changes (`ComponentGetValue2` nil-rejection & automatic stale `EntityManager` refresh/retry, `ComponentTag::EwImmortal`, Fungal Shift pre-conversion material names & shifter banner & late-join shift count sync, Continue inventory protection, persistent run seeds & automatic host-to-client seed reconciliation, global TWWE late-join fix, Steam lobby invites, persistent Steam/GOG mode switching, dead-state `is_dead` crash backup flag, per-player Holy Mountain exit tinkering restriction, auto-disable mod for single-player, Local's Entangled World branding, independent macOS release uploads, and Steam P2P stability).
+- **Guard dead/unloaded entities in `RemoteDiffModel::apply_init` & `init_remote_entity` (`ewext`)**:
+  - `RemoteDiffModel::apply_init` now checks `ent.is_alive()` before inserting entities from `waiting_for_lid` into `tracked` and calling `init_remote_entity`, evicting dead entities from `EntityManager` instead of trying to attach components to unloaded IDs.
+  - `init_remote_entity`, `LocalizeEntity`, and `entity_grabbed` also bail out cleanly when `!entity.is_alive()`.
+- Includes all `v1.6.38`–`v1.6.23` changes (Chaos/Greed Die recursive `shoot_projectile` wrapper fix & remote kick/damage forwarding, `ComponentGetValue2` nil-rejection & automatic stale `EntityManager` refresh/retry, `ComponentTag::EwImmortal`, Fungal Shift pre-conversion material names & shifter banner & late-join shift count sync, Continue inventory protection, persistent run seeds & automatic host-to-client seed reconciliation, global TWWE late-join fix, Steam lobby invites, persistent Steam/GOG mode switching, dead-state `is_dead` crash backup flag, per-player Holy Mountain exit tinkering restriction, auto-disable mod for single-player, Local's Entangled World branding, independent macOS release uploads, and Steam P2P stability).
 
 ## Installation
 
