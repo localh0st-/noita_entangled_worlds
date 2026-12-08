@@ -853,10 +853,13 @@ impl NetManager {
             {
                 state.try_ms_write(&ws_encode_proxy("force_restore_backup", backup));
             }
-            if self.coop_pause_toggle_requested.swap(false, Ordering::Relaxed) {
+            if self
+                .coop_pause_toggle_requested
+                .swap(false, Ordering::Relaxed)
+            {
                 let currently_paused = self.coop_pause.lock().unwrap().is_some();
                 let by = self.init_settings.my_nickname.clone();
-                self.apply_coop_pause(state, !currently_paused, by, true);
+                self.apply_coop_pause(&mut state, !currently_paused, by, true);
             }
 
             let flush_interval_ms =
