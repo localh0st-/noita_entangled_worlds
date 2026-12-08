@@ -30,4 +30,12 @@ if ctx.proxy_opt.spell_ban_list ~= nil and ctx.proxy_opt.spell_ban_list ~= "" th
     end
 end
 
+-- Fix Apotheosis Attunium homing on teammates instead of enemies.
+if ModIsEnabled("Apotheosis") then
+    ModLuaFileAppend(
+        "mods/Apotheosis/files/scripts/status_effects/attunium_homing_shoot.lua",
+        "mods/quant.ew/files/system/spell_patches/attunium_homing_fix.lua"
+    )
+end
+
 return {}

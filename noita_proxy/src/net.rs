@@ -10,7 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use shared::message_socket::MessageSocket;
 use shared::{Destination, NoitaInbound, NoitaOutbound, RemoteMessage, WorldPos};
 use socket2::{Domain, Socket, Type};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{File, create_dir, remove_dir_all};
 use std::io::Write;
 use std::path::PathBuf;
@@ -214,6 +214,90 @@ pub struct SyncDiagnostics {
     pub des_active_authorities: usize,
 }
 
+pub const MAX_COMBAT_LOG_ENTRIES: usize = 500;
+const COMBAT_LOG_MERGE_WINDOW: Duration = Duration::from_millis(1200);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CombatLogKind {
+    Damage,
+    Heal,
+    Death,
+    Revive,
+}
+
+#[derive(Clone, Debug)]
+pub struct CombatLogEntry {
+    pub elapsed_secs: u64,
+    pub last_hit_at: Instant,
+    pub kind: CombatLogKind,
+    pub amount: f32,
+    pub hp_after: f32,
+    pub max_hp: f32,
+    pub hits: u32,
+    pub biome: String,
+    pub cause: String,
+    pub source: String,
+}
+
+pub fn parse_combat_log_payload(
+    payload: &str,
+    elapsed_secs: u64,
+    now: Instant,
+) -> Option<CombatLogEntry> {
+    let mut parts = payload.splitn(7, '|');
+    let kind = match parts.next()? {
+        "dmg" => CombatLogKind::Damage,
+        "heal" => CombatLogKind::Heal,
+        "death" => CombatLogKind::Death,
+        "revive" => CombatLogKind::Revive,
+        _ => return None,
+    };
+    let amount = parts.next()?.trim().parse::<f32>().ok()?;
+    let hp_after = parts.next()?.trim().parse::<f32>().ok()?;
+    let max_hp = parts.next()?.trim().parse::<f32>().ok()?;
+    let biome = parts.next().unwrap_or("").trim().to_string();
+    let cause = parts.next().unwrap_or("").trim().to_string();
+    let source = parts.next().unwrap_or("").trim().to_string();
+    Some(CombatLogEntry {
+        elapsed_secs,
+        last_hit_at: now,
+        kind,
+        amount,
+        hp_after,
+        max_hp,
+        hits: 1,
+        biome,
+        cause,
+        source,
+    })
+}
+
+pub fn push_combat_log_entry(log: &mut VecDeque<CombatLogEntry>, entry: CombatLogEntry) {
+    let mergeable = matches!(entry.kind, CombatLogKind::Damage | CombatLogKind::Heal);
+    if mergeable
+        && let Some(last) = log.back_mut()
+        && last.kind == entry.kind
+        && last.cause == entry.cause
+        && last.source == entry.source
+        && entry.last_hit_at.saturating_duration_since(last.last_hit_at) <= COMBAT_LOG_MERGE_WINDOW
+    {
+        last.amount += entry.amount;
+        last.hp_after = entry.hp_after;
+        last.max_hp = entry.max_hp;
+        last.hits = last.hits.saturating_add(1);
+        last.elapsed_secs = entry.elapsed_secs;
+        last.last_hit_at = entry.last_hit_at;
+        if !entry.biome.is_empty() {
+            last.biome = entry.biome;
+        }
+        return;
+    }
+    if log.len() >= MAX_COMBAT_LOG_ENTRIES {
+        log.pop_front();
+    }
+    log.push_back(entry);
+}
+
 pub struct NetManagerInit {
     pub my_nickname: String,
     pub save_state: SaveState,
@@ -272,6 +356,8 @@ pub struct NetManager {
     pub(crate) last_backup_meta: Mutex<Option<crate::bookkeeping::save_state::PlayerBackupMeta>>,
     restore_backup_requested: AtomicBool,
     pub reset_map: AtomicBool,
+    pub combat_log: Mutex<VecDeque<CombatLogEntry>>,
+    session_started: Instant,
     colors: Mutex<FxHashMap<u16, u32>>,
 }
 
@@ -334,6 +420,8 @@ impl NetManager {
             reset_map: AtomicBool::new(false),
             no_chunkmap_to_players: AtomicBool::new(true),
             no_chunkmap: AtomicBool::new(true),
+            combat_log: Mutex::new(VecDeque::new()),
+            session_started: Instant::now(),
             colors: Default::default(),
         }
         .into()
@@ -1543,8 +1631,8 @@ impl NetManager {
         state: &mut NetInnerState,
         sendm: &Sender<FxHashMap<u16, u32>>,
     ) {
-        let msg = String::from_utf8_lossy(msg);
-        let mut msg = msg.split_ascii_whitespace();
+        let raw_msg = String::from_utf8_lossy(msg);
+        let mut msg = raw_msg.split_ascii_whitespace();
         let key = msg.next();
         match key {
             Some("game_over") => {
@@ -1867,6 +1955,16 @@ impl NetManager {
                     }
                 }
             }
+            Some("combat_log") => {
+                if let Some(payload) = raw_msg.strip_prefix("combat_log ") {
+                    let now = Instant::now();
+                    let elapsed = now.duration_since(self.session_started).as_secs();
+                    if let Some(entry) = parse_combat_log_payload(payload, elapsed, now) {
+                        let mut log = self.combat_log.lock().unwrap();
+                        push_combat_log_entry(&mut log, entry);
+                    }
+                }
+            }
             Some("flush") => self.peer.flush(),
             key => {
                 error!("Unknown msg from mod: {:?}", key)
@@ -2031,5 +2129,58 @@ impl Drop for NetInnerState {
             self.world.save_state.save(&self.flags);
             info!("Saved flag info");
         }
+    }
+}
+
+#[cfg(test)]
+mod combat_log_tests {
+    use super::*;
+
+    #[test]
+    fn parses_pipe_delimited_payload_with_spaces() {
+        let now = Instant::now();
+        let entry = parse_combat_log_payload(
+            "dmg|12.50|87.50|100.00|Coal Pits|Fire|Hiisi Grenadier",
+            42,
+            now,
+        )
+        .expect("should parse");
+        assert_eq!(entry.kind, CombatLogKind::Damage);
+        assert_eq!(entry.elapsed_secs, 42);
+        assert!((entry.amount - 12.5).abs() < 0.01);
+        assert!((entry.hp_after - 87.5).abs() < 0.01);
+        assert_eq!(entry.biome, "Coal Pits");
+        assert_eq!(entry.cause, "Fire");
+        assert_eq!(entry.source, "Hiisi Grenadier");
+        assert_eq!(entry.hits, 1);
+    }
+
+    #[test]
+    fn merges_rapid_dot_ticks_and_preserves_deaths() {
+        let t0 = Instant::now();
+        let mut log = VecDeque::new();
+        let e1 = parse_combat_log_payload("dmg|2.00|98.00|100.00|Mines|Fire|", 10, t0).unwrap();
+        let e2 = parse_combat_log_payload(
+            "dmg|2.00|96.00|100.00|Mines|Fire|",
+            10,
+            t0 + Duration::from_millis(300),
+        )
+        .unwrap();
+        let death = parse_combat_log_payload(
+            "death|0.00|0.00|100.00|Mines|Fire|Self",
+            11,
+            t0 + Duration::from_millis(500),
+        )
+        .unwrap();
+        push_combat_log_entry(&mut log, e1);
+        push_combat_log_entry(&mut log, e2);
+        push_combat_log_entry(&mut log, death);
+
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].hits, 2);
+        assert!((log[0].amount - 4.0).abs() < 0.01);
+        assert!((log[0].hp_after - 96.0).abs() < 0.01);
+        assert_eq!(log[1].kind, CombatLogKind::Death);
+        assert_eq!(log[1].source, "Self");
     }
 }

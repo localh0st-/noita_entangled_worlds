@@ -158,6 +158,7 @@ local function load_modules()
     ctx.load_system("boss_damage")
     ctx.load_system("player_backup")
     ctx.load_system("teammate_hud")
+    ctx.load_system("combat_log")
     if ctx.proxy_opt.shared_gold_drops then
         ctx.load_system("gold_sync")
     end
@@ -612,13 +613,28 @@ local function on_world_pre_update_inner()
                     EntityKill(ent)
                 else
                     table.insert(arr, ent)
-                    local homing = EntityGetFirstComponentIncludingDisabled(ent, "HomingComponent")
-                    if homing ~= nil then
+                    local homings = EntityGetComponentIncludingDisabled(ent, "HomingComponent")
+                    if homings ~= nil then
                         local projcom = EntityGetFirstComponentIncludingDisabled(ent, "ProjectileComponent")
                         if projcom ~= nil then
                             local whoshot = ComponentGetValue2(projcom, "mWhoShot")
-                            if EntityHasTag(whoshot, "ew_notplayer") or GameHasFlagRun("ending_game_completed") then
-                                ComponentSetValue2(homing, "target_tag", "ew_peer")
+                            if whoshot ~= nil and whoshot ~= 0 and EntityGetIsAlive(whoshot) then
+                                if
+                                    EntityHasTag(whoshot, "ew_notplayer")
+                                    or GameHasFlagRun("ending_game_completed")
+                                then
+                                    for _, homing in ipairs(homings) do
+                                        ComponentSetValue2(homing, "target_tag", "ew_peer")
+                                    end
+                                elseif
+                                    EntityHasTag(whoshot, "ew_peer") or EntityHasTag(whoshot, "player_unit")
+                                then
+                                    for _, homing in ipairs(homings) do
+                                        if ComponentGetValue2(homing, "target_tag") == "prey" then
+                                            ComponentSetValue2(homing, "target_tag", "homing_target")
+                                        end
+                                    end
+                                end
                             end
                         end
                     end

@@ -38,6 +38,9 @@ end
 util.add_cross_call("ew_ds_damaged", damage_received)
 
 local function do_game_over(message)
+    if ctx.cap.combat_log ~= nil then
+        ctx.cap.combat_log.log_death(message, nil)
+    end
     net.proxy_notify_game_over()
     ctx.run_ended = true
 

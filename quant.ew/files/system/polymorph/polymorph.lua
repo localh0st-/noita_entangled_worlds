@@ -123,7 +123,8 @@ function module.on_projectile_fired(
 )
     -- Do not sync notplayer's projectiles extra time.
     if
-        ctx.my_player.currently_polymorphed
+        ctx.my_player ~= nil
+        and ctx.my_player.currently_polymorphed
         and shooter_id == ctx.my_player.entity
         and not EntityHasTag(shooter_id, "player_unit")
     then

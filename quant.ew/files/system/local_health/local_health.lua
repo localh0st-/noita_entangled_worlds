@@ -304,8 +304,14 @@ local function show_death_message()
                 end
             end
         end
+        if ctx.cap.combat_log ~= nil then
+            ctx.cap.combat_log.log_death(message, source)
+        end
         rpc.show_death_message(message, source)
     else
+        if ctx.cap.combat_log ~= nil then
+            ctx.cap.combat_log.log_death(nil, nil)
+        end
         rpc.show_death_message(nil, nil)
     end
 end
@@ -604,6 +610,9 @@ local function revive_from_heart_statue(skip_backup)
     spectate.disable_throwing(false, ctx.my_player.entity)
     reduce_hp()
     first = false
+    if ctx.cap.combat_log ~= nil then
+        ctx.cap.combat_log.log_revive("Holy Mountain / Statue")
+    end
     if not skip_backup and ctx.cap.player_backup ~= nil and ctx.cap.player_backup.save_on_revive ~= nil then
         ctx.cap.player_backup.save_on_revive()
     end
@@ -853,6 +862,9 @@ ctx.cap.health = {
             GameRemoveFlagRun("ew_flag_notplayer_active")
 
             local player_entity = fake_unpolymorph()
+            if ctx.cap.combat_log ~= nil then
+                ctx.cap.combat_log.log_revive("Revived by teammate")
+            end
             rpc.remove_homing(true)
             remove_stuff()
             inventory_helper.set_item_data(item_data, ctx.my_player, true, false)
