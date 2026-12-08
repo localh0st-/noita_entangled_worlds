@@ -161,6 +161,30 @@ impl Default for AppSavedState {
     }
 }
 
+struct CombatLogFilters {
+    player: Option<OmniPeerId>,
+    show_taken: bool,
+    show_dealt: bool,
+    show_heals: bool,
+    show_deaths: bool,
+    search: String,
+    min_amount: f32,
+}
+
+impl Default for CombatLogFilters {
+    fn default() -> Self {
+        Self {
+            player: None,
+            show_taken: true,
+            show_dealt: true,
+            show_heals: true,
+            show_deaths: true,
+            search: String::new(),
+            min_amount: 0.0,
+        }
+    }
+}
+
 pub struct App {
     state: AppState,
     audio: AudioSettings,
@@ -208,8 +232,7 @@ pub struct App {
     noitalog_number: usize,
     noitalog: Vec<String>,
     proxylog: String,
-    combat_log_show_heals: bool,
-    combat_log_deaths_only: bool,
+    combat_log_filters: CombatLogFilters,
     clipboard: Option<Clipboard>,
     paths: Paths,
 }
@@ -351,8 +374,7 @@ impl App {
             noitalog_number: 0,
             noitalog: Vec::new(),
             proxylog: String::new(),
-            combat_log_show_heals: true,
-            combat_log_deaths_only: false,
+            combat_log_filters: CombatLogFilters::default(),
             clipboard: Clipboard::new().ok(),
             paths,
         };
@@ -446,6 +468,7 @@ impl App {
         self.invite_filter.clear();
         self.invited_friends.clear();
         self.online_friends_refreshed = None;
+        self.combat_log_filters.player = None;
         netman.set_world_sync_preset(self.app_saved_state.world_sync_preset);
         let handle = netman.clone().start(player_path);
         self.state = AppState::ConnectedLobby {
@@ -1886,8 +1909,7 @@ impl App {
                     ui,
                     ctx,
                     netman,
-                    &mut self.combat_log_show_heals,
-                    &mut self.combat_log_deaths_only,
+                    &mut self.combat_log_filters,
                     &mut self.clipboard,
                 ),
                 ConnectedMenu::BanList => {
@@ -2786,6 +2808,14 @@ fn format_combat_hp(val: f32) -> String {
 }
 
 fn format_cause_source(entry: &CombatLogEntry) -> String {
+    if entry.kind == CombatLogKind::DamageDealt {
+        return match (entry.cause.is_empty(), entry.source.is_empty()) {
+            (false, false) => format!("{} -> {}", entry.cause, entry.source),
+            (false, true) => entry.cause.clone(),
+            (true, false) => entry.source.clone(),
+            (true, true) => "Enemy".to_string(),
+        };
+    }
     match (entry.cause.is_empty(), entry.source.is_empty()) {
         (false, false) => format!("{} ({})", entry.cause, entry.source),
         (false, true) => entry.cause.clone(),
@@ -2804,6 +2834,16 @@ fn format_combat_event_label(entry: &CombatLogEntry) -> String {
                 format!("-{amt}")
             }
         }
+        CombatLogKind::DamageDealt => {
+            let amt = format_combat_hp(entry.amount);
+            let kill = entry.max_hp > 0.0 && entry.hp_after <= 0.05;
+            match (entry.hits > 1, kill) {
+                (true, true) => format!("-> {amt} (x{}) KILL", entry.hits),
+                (true, false) => format!("-> {amt} (x{})", entry.hits),
+                (false, true) => format!("-> {amt} KILL"),
+                (false, false) => format!("-> {amt}"),
+            }
+        }
         CombatLogKind::Heal => {
             let amt = format_combat_hp(entry.amount);
             if entry.hits > 1 {
@@ -2817,39 +2857,118 @@ fn format_combat_event_label(entry: &CombatLogEntry) -> String {
     }
 }
 
+struct PlayerCombatSummary {
+    peer_id: OmniPeerId,
+    name: String,
+    is_me: bool,
+    dealt: f32,
+    taken: f32,
+    healed: f32,
+    deaths: usize,
+}
+
+fn resolve_combat_actor_name(
+    peer_id: OmniPeerId,
+    fallback: &str,
+    my_id: OmniPeerId,
+    my_name: &str,
+    nicknames: &HashMap<OmniPeerId, String>,
+) -> String {
+    if let Some(n) = nicknames.get(&peer_id).filter(|s| !s.is_empty()) {
+        return n.clone();
+    }
+    if peer_id == my_id && !my_name.is_empty() {
+        return my_name.to_string();
+    }
+    if !fallback.is_empty() {
+        return fallback.to_string();
+    }
+    peer_id.to_string()
+}
+
 fn show_combat_log_ui(
     ui: &mut Ui,
     ctx: &Context,
     netman: &Arc<NetManager>,
-    show_heals: &mut bool,
-    deaths_only: &mut bool,
+    filters: &mut CombatLogFilters,
     clipboard: &mut Option<Clipboard>,
 ) {
     let entries: Vec<_> = {
         let guard = netman.combat_log.lock().unwrap();
         guard.iter().cloned().collect()
     };
-    let mut total_damage = 0.0f32;
+    let nicknames: HashMap<OmniPeerId, String> = netman.nicknames.lock().unwrap().clone();
+    let my_id = netman.peer.my_id();
+    let my_name = netman.init_settings.my_nickname.as_str();
+
+    let mut summary_map: HashMap<OmniPeerId, PlayerCombatSummary> = HashMap::new();
+    let mut ensure_player = |peer_id: OmniPeerId, fallback: &str| {
+        summary_map.entry(peer_id).or_insert_with(|| {
+            let name = resolve_combat_actor_name(peer_id, fallback, my_id, my_name, &nicknames);
+            PlayerCombatSummary {
+                peer_id,
+                name,
+                is_me: peer_id == my_id,
+                dealt: 0.0,
+                taken: 0.0,
+                healed: 0.0,
+                deaths: 0,
+            }
+        });
+    };
+
+    ensure_player(my_id, my_name);
+    for peer in netman.peer.iter_peer_ids() {
+        ensure_player(peer, "");
+    }
+
+    let mut total_dealt = 0.0f32;
+    let mut total_taken = 0.0f32;
     let mut total_heal = 0.0f32;
     let mut death_count = 0usize;
     let mut last_death: Option<&CombatLogEntry> = None;
 
     for e in &entries {
-        match e.kind {
-            CombatLogKind::Damage => total_damage += e.amount,
-            CombatLogKind::Heal => total_heal += e.amount,
-            CombatLogKind::Death => {
-                death_count += 1;
-                last_death = Some(e);
+        ensure_player(e.actor_peer_id, &e.actor_name);
+        if let Some(st) = summary_map.get_mut(&e.actor_peer_id) {
+            match e.kind {
+                CombatLogKind::DamageDealt => st.dealt += e.amount,
+                CombatLogKind::Damage => st.taken += e.amount,
+                CombatLogKind::Heal => st.healed += e.amount,
+                CombatLogKind::Death => st.deaths += 1,
+                CombatLogKind::Revive => {}
             }
-            CombatLogKind::Revive => {}
+        }
+        let matches_player = filters.player.is_none_or(|p| p == e.actor_peer_id);
+        if matches_player {
+            match e.kind {
+                CombatLogKind::DamageDealt => total_dealt += e.amount,
+                CombatLogKind::Damage => total_taken += e.amount,
+                CombatLogKind::Heal => total_heal += e.amount,
+                CombatLogKind::Death => {
+                    death_count += 1;
+                    last_death = Some(e);
+                }
+                CombatLogKind::Revive => {}
+            }
         }
     }
 
+    let mut summaries: Vec<PlayerCombatSummary> = summary_map.into_values().collect();
+    summaries.sort_by(|a, b| {
+        b.is_me
+            .cmp(&a.is_me)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
     ui.horizontal_wrapped(|ui| {
-        ui.heading("Personal Combat & Death Log");
+        ui.heading("Combat & Death Log");
         ui.separator();
-        let dmg_str = format!("Damage taken: {}", format_combat_hp(total_damage));
+        let dealt_str = format!("Dealt: {}", format_combat_hp(total_dealt));
+        let dealt_col = Color32::from_rgb(245, 200, 95);
+        ui.label(RichText::new(dealt_str).color(dealt_col));
+        ui.separator();
+        let dmg_str = format!("Taken: {}", format_combat_hp(total_taken));
         let dmg_col = Color32::from_rgb(245, 110, 110);
         ui.label(RichText::new(dmg_str).color(dmg_col));
         ui.separator();
@@ -2866,20 +2985,167 @@ fn show_combat_log_ui(
         ui.label(RichText::new(death_str).color(death_col));
     });
 
+    let has_activity = summaries
+        .iter()
+        .any(|s| s.dealt > 0.0 || s.taken > 0.0 || s.healed > 0.0 || s.deaths > 0);
+    if summaries.len() > 1 || has_activity {
+        ui.add_space(4.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            egui::Grid::new("combat_log_scoreboard")
+                .striped(true)
+                .num_columns(5)
+                .spacing([14.0, 2.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Player (click to filter)").strong());
+                    ui.label(RichText::new("Dealt").strong());
+                    ui.label(RichText::new("Taken").strong());
+                    ui.label(RichText::new("Healed").strong());
+                    ui.label(RichText::new("Deaths").strong());
+                    ui.end_row();
+
+                    for st in &summaries {
+                        let selected = filters.player == Some(st.peer_id);
+                        let label = if st.is_me {
+                            format!("{} (Me)", st.name)
+                        } else {
+                            st.name.clone()
+                        };
+                        if ui.selectable_label(selected, label).clicked() {
+                            if selected {
+                                filters.player = None;
+                            } else {
+                                filters.player = Some(st.peer_id);
+                            }
+                        }
+                        let d_col = Color32::from_rgb(245, 200, 95);
+                        let t_col = Color32::from_rgb(245, 110, 110);
+                        let h_col = Color32::from_rgb(110, 220, 130);
+                        let k_col = if st.deaths > 0 {
+                            Color32::from_rgb(255, 90, 90)
+                        } else {
+                            Color32::GRAY
+                        };
+                        ui.label(RichText::new(format_combat_hp(st.dealt)).color(d_col));
+                        ui.label(RichText::new(format_combat_hp(st.taken)).color(t_col));
+                        ui.label(RichText::new(format_combat_hp(st.healed)).color(h_col));
+                        ui.label(RichText::new(st.deaths.to_string()).color(k_col));
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(show_heals, "Show heals");
-        ui.checkbox(deaths_only, "Deaths & revives only");
+        let selected_label = match filters.player {
+            None => "All players".to_string(),
+            Some(pid) => {
+                let n = resolve_combat_actor_name(pid, "", my_id, my_name, &nicknames);
+                if pid == my_id {
+                    format!("{n} (Me)")
+                } else {
+                    n
+                }
+            }
+        };
+        egui::ComboBox::from_id_salt("combat_log_player_filter")
+            .selected_text(selected_label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filters.player, None, "All players");
+                for st in &summaries {
+                    let label = if st.is_me {
+                        format!("{} (Me)", st.name)
+                    } else {
+                        st.name.clone()
+                    };
+                    ui.selectable_value(&mut filters.player, Some(st.peer_id), label);
+                }
+            });
+        ui.checkbox(&mut filters.show_dealt, "Dealt");
+        ui.checkbox(&mut filters.show_taken, "Taken");
+        ui.checkbox(&mut filters.show_heals, "Heals");
+        ui.checkbox(&mut filters.show_deaths, "Deaths/Revives");
+        if ui.button("Deaths only").clicked() {
+            filters.show_dealt = false;
+            filters.show_taken = false;
+            filters.show_heals = false;
+            filters.show_deaths = true;
+        }
+        if ui.button("Reset").clicked() {
+            *filters = CombatLogFilters::default();
+        }
+    });
+
+    let search_lower = filters.search.trim().to_lowercase();
+    let filtered: Vec<&CombatLogEntry> = entries
+        .iter()
+        .filter(|e| {
+            if filters.player.is_some_and(|pid| e.actor_peer_id != pid) {
+                return false;
+            }
+            let kind_ok = match e.kind {
+                CombatLogKind::DamageDealt => filters.show_dealt,
+                CombatLogKind::Damage => filters.show_taken,
+                CombatLogKind::Heal => filters.show_heals,
+                CombatLogKind::Death | CombatLogKind::Revive => filters.show_deaths,
+            };
+            if !kind_ok {
+                return false;
+            }
+            let is_life_event = matches!(e.kind, CombatLogKind::Death | CombatLogKind::Revive);
+            if !is_life_event && filters.min_amount > 0.0 && e.amount < filters.min_amount {
+                return false;
+            }
+            if !search_lower.is_empty() {
+                let actor = resolve_combat_actor_name(
+                    e.actor_peer_id,
+                    &e.actor_name,
+                    my_id,
+                    my_name,
+                    &nicknames,
+                );
+                let hit = actor.to_lowercase().contains(&search_lower)
+                    || e.cause.to_lowercase().contains(&search_lower)
+                    || e.source.to_lowercase().contains(&search_lower)
+                    || e.biome.to_lowercase().contains(&search_lower);
+                if !hit {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Search:");
+        let edit = egui::TextEdit::singleline(&mut filters.search)
+            .hint_text("enemy, cause, biome, player...")
+            .desired_width(180.0);
+        ui.add(edit);
+        ui.label("Min HP:");
+        let min_drag = egui::DragValue::new(&mut filters.min_amount)
+            .range(0.0..=10000.0)
+            .speed(1.0);
+        ui.add(min_drag);
         if ui.button("Copy").clicked() {
             let mut out = String::new();
-            for e in &entries {
+            for e in &filtered {
                 let time = format_elapsed(e.elapsed_secs);
+                let actor = resolve_combat_actor_name(
+                    e.actor_peer_id,
+                    &e.actor_name,
+                    my_id,
+                    my_name,
+                    &nicknames,
+                );
                 let ev = format_combat_event_label(e);
                 let cs = format_cause_source(e);
                 let hp_cur = format_combat_hp(e.hp_after);
                 let hp_max = format_combat_hp(e.max_hp);
+                let hp = format!("{hp_cur}/{hp_max}");
                 let b = e.biome.as_str();
                 let biome = if b.is_empty() { "-" } else { b };
-                let line = format!("[{time}] {ev} | HP {hp_cur}/{hp_max} | {cs} | {biome}\n");
+                let line = format!("[{time}] {actor} | {ev} | HP {hp} | {cs} | {biome}\n");
                 out.push_str(&line);
             }
             if let Some(cb) = clipboard.as_mut() {
@@ -2889,6 +3155,8 @@ fn show_combat_log_ui(
         if ui.button("Clear").clicked() {
             netman.combat_log.lock().unwrap().clear();
         }
+        let count_str = format!("Showing {} / {}", filtered.len(), entries.len());
+        ui.small(count_str);
     });
 
     if let Some(death) = last_death {
@@ -2897,13 +3165,20 @@ fn show_combat_log_ui(
             .fill(Color32::from_rgb(55, 18, 18))
             .show(ui, |ui| {
                 let time = format_elapsed(death.elapsed_secs);
+                let actor = resolve_combat_actor_name(
+                    death.actor_peer_id,
+                    &death.actor_name,
+                    my_id,
+                    my_name,
+                    &nicknames,
+                );
                 let cs = format_cause_source(death);
                 let loc = if death.biome.is_empty() {
                     String::new()
                 } else {
                     format!(" in {}", death.biome)
                 };
-                let msg = format!("Last death [{time}]: {cs}{loc}");
+                let msg = format!("Last death [{time}] {actor}: {cs}{loc}");
                 let col = Color32::from_rgb(255, 120, 120);
                 ui.label(RichText::new(msg).strong().color(col));
             });
@@ -2911,18 +3186,13 @@ fn show_combat_log_ui(
 
     ui.add_space(4.0);
 
-    let filtered: Vec<&CombatLogEntry> = entries
-        .iter()
-        .filter(|e| match e.kind {
-            CombatLogKind::Damage => !*deaths_only,
-            CombatLogKind::Heal => !*deaths_only && *show_heals,
-            CombatLogKind::Death | CombatLogKind::Revive => true,
-        })
-        .collect();
-
     if filtered.is_empty() {
-        let empty_msg = "No combat events recorded yet. Incoming damage, heals, deaths, \
-                         and revives will appear here automatically while playing.";
+        let empty_msg = if entries.is_empty() {
+            "No combat events recorded yet. Damage dealt, damage taken, heals, deaths, \
+             and revives for you and your teammates will appear here while playing."
+        } else {
+            "No combat events match the current filters."
+        };
         ui.label(RichText::new(empty_msg).weak());
     } else {
         ScrollArea::vertical()
@@ -2931,25 +3201,39 @@ fn show_combat_log_ui(
             .show(ui, |ui| {
                 egui::Grid::new("combat_log_grid")
                     .striped(true)
-                    .num_columns(5)
+                    .num_columns(6)
                     .spacing([12.0, 4.0])
                     .show(ui, |ui| {
                         ui.label(RichText::new("Time").strong());
+                        ui.label(RichText::new("Player").strong());
                         ui.label(RichText::new("Event").strong());
                         ui.label(RichText::new("HP").strong());
-                        ui.label(RichText::new("Cause / Source").strong());
+                        ui.label(RichText::new("Cause / Target").strong());
                         ui.label(RichText::new("Biome").strong());
                         ui.end_row();
 
                         for entry in filtered {
                             let color = match entry.kind {
                                 CombatLogKind::Damage => Color32::from_rgb(245, 110, 110),
+                                CombatLogKind::DamageDealt => Color32::from_rgb(245, 200, 95),
                                 CombatLogKind::Heal => Color32::from_rgb(110, 220, 130),
                                 CombatLogKind::Death => Color32::from_rgb(255, 80, 80),
                                 CombatLogKind::Revive => Color32::from_rgb(110, 210, 245),
                             };
                             let time = format_elapsed(entry.elapsed_secs);
                             ui.label(RichText::new(time).monospace());
+                            let actor = resolve_combat_actor_name(
+                                entry.actor_peer_id,
+                                &entry.actor_name,
+                                my_id,
+                                my_name,
+                                &nicknames,
+                            );
+                            let mut actor_text = RichText::new(actor);
+                            if entry.actor_peer_id == my_id {
+                                actor_text = actor_text.strong();
+                            }
+                            ui.label(actor_text);
                             let ev = format_combat_event_label(entry);
                             let mut ev_text = RichText::new(ev).color(color);
                             if matches!(entry.kind, CombatLogKind::Death | CombatLogKind::Revive) {

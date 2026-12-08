@@ -3,7 +3,7 @@ use bitcode::{Decode, Encode};
 use des::DesManager;
 use image::DynamicImage::ImageRgba8;
 use image::{ImageBuffer, Rgba, RgbaImage};
-use messages::{MessageRequest, NetMsg, PlayerRunStatus};
+use messages::{CombatLogPayload, MessageRequest, NetMsg, PlayerRunStatus};
 use omni::OmniPeerId;
 use proxy_opt::ProxyOpt;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -214,15 +214,39 @@ pub struct SyncDiagnostics {
     pub des_active_authorities: usize,
 }
 
-pub const MAX_COMBAT_LOG_ENTRIES: usize = 500;
+pub const MAX_COMBAT_LOG_ENTRIES: usize = 1000;
 const COMBAT_LOG_MERGE_WINDOW: Duration = Duration::from_millis(1200);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CombatLogKind {
     Damage,
+    DamageDealt,
     Heal,
     Death,
     Revive,
+}
+
+impl CombatLogKind {
+    pub fn to_wire(self) -> u8 {
+        match self {
+            Self::Damage => 0,
+            Self::DamageDealt => 1,
+            Self::Heal => 2,
+            Self::Death => 3,
+            Self::Revive => 4,
+        }
+    }
+
+    pub fn from_wire(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Damage),
+            1 => Some(Self::DamageDealt),
+            2 => Some(Self::Heal),
+            3 => Some(Self::Death),
+            4 => Some(Self::Revive),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -230,6 +254,8 @@ pub struct CombatLogEntry {
     pub elapsed_secs: u64,
     pub last_hit_at: Instant,
     pub kind: CombatLogKind,
+    pub actor_peer_id: OmniPeerId,
+    pub actor_name: String,
     pub amount: f32,
     pub hp_after: f32,
     pub max_hp: f32,
@@ -239,14 +265,56 @@ pub struct CombatLogEntry {
     pub source: String,
 }
 
+impl CombatLogEntry {
+    pub fn to_wire_payload(&self) -> CombatLogPayload {
+        CombatLogPayload {
+            kind: self.kind.to_wire(),
+            actor_peer_id: self.actor_peer_id,
+            actor_name: self.actor_name.clone(),
+            amount: self.amount,
+            hp_after: self.hp_after,
+            max_hp: self.max_hp,
+            hits: self.hits,
+            biome: self.biome.clone(),
+            cause: self.cause.clone(),
+            source: self.source.clone(),
+        }
+    }
+
+    pub fn from_wire_payload(
+        payload: CombatLogPayload,
+        elapsed_secs: u64,
+        now: Instant,
+    ) -> Option<Self> {
+        let kind = CombatLogKind::from_wire(payload.kind)?;
+        Some(Self {
+            elapsed_secs,
+            last_hit_at: now,
+            kind,
+            actor_peer_id: payload.actor_peer_id,
+            actor_name: payload.actor_name,
+            amount: payload.amount,
+            hp_after: payload.hp_after,
+            max_hp: payload.max_hp,
+            hits: payload.hits.max(1),
+            biome: payload.biome,
+            cause: payload.cause,
+            source: payload.source,
+        })
+    }
+}
+
 pub fn parse_combat_log_payload(
     payload: &str,
+    default_actor: OmniPeerId,
+    default_name: &str,
     elapsed_secs: u64,
     now: Instant,
 ) -> Option<CombatLogEntry> {
-    let mut parts = payload.splitn(7, '|');
+    let mut parts = payload.splitn(10, '|');
     let kind = match parts.next()? {
         "dmg" => CombatLogKind::Damage,
+        "dealt" => CombatLogKind::DamageDealt,
         "heal" => CombatLogKind::Heal,
         "death" => CombatLogKind::Death,
         "revive" => CombatLogKind::Revive,
@@ -255,6 +323,15 @@ pub fn parse_combat_log_payload(
     let amount = parts.next()?.trim().parse::<f32>().ok()?;
     let hp_after = parts.next()?.trim().parse::<f32>().ok()?;
     let max_hp = parts.next()?.trim().parse::<f32>().ok()?;
+    let hits = parts.next()?.trim().parse::<u32>().ok()?.max(1);
+    let actor_hex = parts.next().unwrap_or("").trim();
+    let actor_peer_id = OmniPeerId::from_hex(actor_hex).unwrap_or(default_actor);
+    let raw_name = parts.next().unwrap_or("").trim();
+    let actor_name = if raw_name.is_empty() {
+        default_name.to_string()
+    } else {
+        raw_name.to_string()
+    };
     let biome = parts.next().unwrap_or("").trim().to_string();
     let cause = parts.next().unwrap_or("").trim().to_string();
     let source = parts.next().unwrap_or("").trim().to_string();
@@ -262,10 +339,12 @@ pub fn parse_combat_log_payload(
         elapsed_secs,
         last_hit_at: now,
         kind,
+        actor_peer_id,
+        actor_name,
         amount,
         hp_after,
         max_hp,
-        hits: 1,
+        hits,
         biome,
         cause,
         source,
@@ -273,20 +352,26 @@ pub fn parse_combat_log_payload(
 }
 
 pub fn push_combat_log_entry(log: &mut VecDeque<CombatLogEntry>, entry: CombatLogEntry) {
-    let mergeable = matches!(entry.kind, CombatLogKind::Damage | CombatLogKind::Heal);
+    let mergeable = matches!(
+        entry.kind,
+        CombatLogKind::Damage | CombatLogKind::DamageDealt | CombatLogKind::Heal
+    );
     let last = if mergeable { log.back_mut() } else { None };
     if let Some(last) = last {
         let now = entry.last_hit_at;
         let dt = now.saturating_duration_since(last.last_hit_at);
         if last.kind == entry.kind
+            && last.actor_peer_id == entry.actor_peer_id
             && last.cause == entry.cause
             && last.source == entry.source
             && dt <= COMBAT_LOG_MERGE_WINDOW
         {
             last.amount += entry.amount;
             last.hp_after = entry.hp_after;
-            last.max_hp = entry.max_hp;
-            last.hits = last.hits.saturating_add(1);
+            if entry.max_hp > 0.0 {
+                last.max_hp = entry.max_hp;
+            }
+            last.hits = last.hits.saturating_add(entry.hits);
             last.elapsed_secs = entry.elapsed_secs;
             last.last_hit_at = entry.last_hit_at;
             if !entry.biome.is_empty() {
@@ -1057,6 +1142,24 @@ impl NetManager {
                     }
                 }
             }
+            NetMsg::CombatLogEvent(payload) => {
+                let now = Instant::now();
+                let elapsed = now.duration_since(self.session_started).as_secs();
+                let parsed = CombatLogEntry::from_wire_payload(payload, elapsed, now);
+                if let Some(mut entry) = parsed {
+                    let known_name = {
+                        let nicks = self.nicknames.lock().unwrap();
+                        nicks.get(&entry.actor_peer_id).cloned()
+                    };
+                    if let Some(name) = known_name {
+                        entry.actor_name = name;
+                    } else if entry.actor_peer_id == self.peer.my_id() {
+                        entry.actor_name = self.init_settings.my_nickname.clone();
+                    }
+                    let mut log = self.combat_log.lock().unwrap();
+                    push_combat_log_entry(&mut log, entry);
+                }
+            }
             NetMsg::StartGame { settings, init } => {
                 let same_active_run = {
                     let prev = self.settings.lock().unwrap();
@@ -1349,6 +1452,12 @@ impl NetManager {
                         settings
                             .health_lost_on_revive
                             .unwrap_or(def.health_lost_on_revive),
+                    );
+                    state.try_ws_write_option(
+                        "zombie_hp_match_teammate",
+                        settings
+                            .zombie_hp_match_teammate
+                            .unwrap_or(def.zombie_hp_match_teammate),
                     );
                 }
                 LocalHealthMode::PermaDeath => state.try_ws_write_option("perma_death", true),
@@ -1962,7 +2071,21 @@ impl NetManager {
                 if let Some(payload) = raw_msg.strip_prefix("combat_log ") {
                     let now = Instant::now();
                     let elapsed = now.duration_since(self.session_started).as_secs();
-                    if let Some(entry) = parse_combat_log_payload(payload, elapsed, now) {
+                    let my_id = self.peer.my_id();
+                    let my_name = self.init_settings.my_nickname.as_str();
+                    let parsed = parse_combat_log_payload(payload, my_id, my_name, elapsed, now);
+                    if let Some(mut entry) = parsed {
+                        let known_name = {
+                            let nicks = self.nicknames.lock().unwrap();
+                            nicks.get(&entry.actor_peer_id).cloned()
+                        };
+                        if let Some(name) = known_name {
+                            entry.actor_name = name;
+                        } else if entry.actor_peer_id == my_id {
+                            entry.actor_name = self.init_settings.my_nickname.clone();
+                        }
+                        let wire = entry.to_wire_payload();
+                        self.broadcast(&NetMsg::CombatLogEvent(wire), Reliability::Reliable);
                         let mut log = self.combat_log.lock().unwrap();
                         push_combat_log_entry(&mut log, entry);
                     }
@@ -2142,9 +2265,12 @@ mod combat_log_tests {
     #[test]
     fn parses_pipe_delimited_payload_with_spaces() {
         let now = Instant::now();
-        let raw = "dmg|12.50|87.50|100.00|Coal Pits|Fire|Hiisi Grenadier";
-        let entry = parse_combat_log_payload(raw, 42, now).unwrap();
+        let me = OmniPeerId(1);
+        let raw = "dmg|12.50|87.50|100.00|1|0000000000000002|Alice|Coal Pits|Fire|Hiisi Grenadier";
+        let entry = parse_combat_log_payload(raw, me, "Me", 42, now).unwrap();
         assert_eq!(entry.kind, CombatLogKind::Damage);
+        assert_eq!(entry.actor_peer_id, OmniPeerId(2));
+        assert_eq!(entry.actor_name, "Alice");
         assert_eq!(entry.elapsed_secs, 42);
         assert!((entry.amount - 12.5).abs() < 0.01);
         assert!((entry.hp_after - 87.5).abs() < 0.01);
@@ -2155,26 +2281,35 @@ mod combat_log_tests {
     }
 
     #[test]
-    fn merges_rapid_dot_ticks_and_preserves_deaths() {
+    fn parses_dealt_and_merges_only_per_player() {
         let t0 = Instant::now();
-        let t1 = t0 + Duration::from_millis(300);
-        let t2 = t0 + Duration::from_millis(500);
+        let t1 = t0 + Duration::from_millis(250);
+        let t2 = t0 + Duration::from_millis(400);
+        let t3 = t0 + Duration::from_millis(500);
+        let me = OmniPeerId(1);
         let mut log = VecDeque::new();
-        let s1 = "dmg|2.00|98.00|100.00|Mines|Fire|";
-        let s2 = "dmg|2.00|96.00|100.00|Mines|Fire|";
-        let d_raw = "death|0.00|0.00|100.00|Mines|Fire|Self";
-        let e1 = parse_combat_log_payload(s1, 10, t0).unwrap();
-        let e2 = parse_combat_log_payload(s2, 10, t1).unwrap();
-        let death = parse_combat_log_payload(d_raw, 11, t2).unwrap();
+        let a1 = "dealt|40.00|60.00|100.00|3|0000000000000001|Alice|Mines|Projectile|Hiisi";
+        let a2 = "dealt|25.00|35.00|100.00|2|0000000000000001|Alice|Mines|Projectile|Hiisi";
+        let b1 = "dealt|35.00|0.00|100.00|1|0000000000000002|Bob|Mines|Projectile|Hiisi";
+        let d_raw = "death|0.00|0.00|100.00|1|0000000000000001|Alice|Mines|Fire|Self";
+        let e1 = parse_combat_log_payload(a1, me, "Alice", 10, t0).unwrap();
+        let e2 = parse_combat_log_payload(a2, me, "Alice", 10, t1).unwrap();
+        let e3 = parse_combat_log_payload(b1, me, "Alice", 10, t2).unwrap();
+        let death = parse_combat_log_payload(d_raw, me, "Alice", 11, t3).unwrap();
         push_combat_log_entry(&mut log, e1);
         push_combat_log_entry(&mut log, e2);
+        push_combat_log_entry(&mut log, e3);
         push_combat_log_entry(&mut log, death);
 
-        assert_eq!(log.len(), 2);
-        assert_eq!(log[0].hits, 2);
-        assert!((log[0].amount - 4.0).abs() < 0.01);
-        assert!((log[0].hp_after - 96.0).abs() < 0.01);
-        assert_eq!(log[1].kind, CombatLogKind::Death);
-        assert_eq!(log[1].source, "Self");
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[0].kind, CombatLogKind::DamageDealt);
+        assert_eq!(log[0].actor_peer_id, OmniPeerId(1));
+        assert_eq!(log[0].hits, 5);
+        assert!((log[0].amount - 65.0).abs() < 0.01);
+        assert!((log[0].hp_after - 35.0).abs() < 0.01);
+        assert_eq!(log[1].actor_peer_id, OmniPeerId(2));
+        assert_eq!(log[1].hits, 1);
+        assert_eq!(log[2].kind, CombatLogKind::Death);
+        assert_eq!(log[2].source, "Self");
     }
 }

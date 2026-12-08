@@ -32,6 +32,8 @@ const HM_WARP_HINT: &str = "Shows a one-time [Warp to HM] button at spawn for fr
 
 const PER_PLAYER_WANDS_HINT: &str = "Each player gets their own copy of world-spawned pedestal wands in the selected biomes. Holy Mountain shop wands stay shared, and dropped wands still sync normally.";
 
+const ZOMBIE_HP_MATCH_HINT: &str = "When enabled, a downed player's zombie spawns at the same HP % as the healthiest living teammate instead of 100% HP.";
+
 const FIRST_TWO_WAND_BIOMES: &str = "COALMINE,COALMINE_ALT,EXCAVATIONSITE,FUNGICAVE";
 
 const DEFAULT_WAND_BIOMES: &str = "COALMINE,COALMINE_ALT,EXCAVATIONSITE,FUNGICAVE,SNOWCAVE";
@@ -291,6 +293,7 @@ pub struct GameSettings {
     pub allow_hm_warp: Option<bool>,
     pub per_player_wands: Option<bool>,
     pub per_player_wand_biomes: Option<String>,
+    pub zombie_hp_match_teammate: Option<bool>,
 }
 
 pub struct DefaultSettings {
@@ -334,6 +337,7 @@ pub struct DefaultSettings {
     pub allow_hm_warp: bool,
     pub per_player_wands: bool,
     pub per_player_wand_biomes: String,
+    pub zombie_hp_match_teammate: bool,
 }
 
 impl Default for DefaultSettings {
@@ -379,6 +383,7 @@ impl Default for DefaultSettings {
             allow_hm_warp: false,
             per_player_wands: false,
             per_player_wand_biomes: DEFAULT_WAND_BIOMES.to_string(),
+            zombie_hp_match_teammate: false,
         }
     }
 }
@@ -531,6 +536,21 @@ impl GameSettings {
                                         game_settings.physics_damage.unwrap_or(def.physics_damage);
                                     if ui.checkbox(&mut temp, tr("physics_damage")).changed() {
                                         game_settings.physics_damage = Some(temp)
+                                    }
+                                }
+                                {
+                                    let mut temp = game_settings
+                                        .zombie_hp_match_teammate
+                                        .unwrap_or(def.zombie_hp_match_teammate);
+                                    if ui
+                                        .checkbox(
+                                            &mut temp,
+                                            "Zombie HP matches highest teammate HP %",
+                                        )
+                                        .on_hover_text(ZOMBIE_HP_MATCH_HINT)
+                                        .changed()
+                                    {
+                                        game_settings.zombie_hp_match_teammate = Some(temp);
                                     }
                                 }
                             }

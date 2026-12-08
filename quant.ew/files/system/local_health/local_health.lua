@@ -384,6 +384,40 @@ function rpc.spawn_ragdoll(x, y)
     LoadRagdoll("mods/quant.ew/files/system/player/tmp/" .. ctx.rpc_peer_id .. "_ragdoll.txt", x, y)
 end
 
+local function compute_zombie_spawn_hp(max_hp)
+    if not ctx.proxy_opt.zombie_hp_match_teammate or max_hp == nil or max_hp <= 0 then
+        return max_hp
+    end
+    local best_ratio = nil
+    for peer_id, player_data in pairs(ctx.players) do
+        if peer_id ~= ctx.my_id and player_data ~= nil then
+            local status = player_data.status
+            if status ~= nil and status.is_alive == true then
+                local thp = status.hp
+                local tmhp = status.max_hp
+                if
+                    (thp == nil or tmhp == nil or tmhp <= 0)
+                    and player_data.entity ~= nil
+                    and EntityGetIsAlive(player_data.entity)
+                then
+                    thp, tmhp = util.get_ent_health(player_data.entity)
+                end
+                if thp ~= nil and tmhp ~= nil and tmhp > 0 then
+                    local ratio = math.max(0, math.min(1, thp / tmhp))
+                    if best_ratio == nil or ratio > best_ratio then
+                        best_ratio = ratio
+                    end
+                end
+            end
+        end
+    end
+    if best_ratio == nil then
+        return max_hp
+    end
+    local min_hp = math.min(1 / 25, max_hp)
+    return math.max(max_hp * best_ratio, min_hp)
+end
+
 local function player_died(silent)
     if ctx.my_player.entity == nil then
         return
@@ -444,6 +478,7 @@ local function player_died(silent)
     remove_inventory()
     local perk_data = perk_fns.get_my_perks()
     local _, max_hp = util.get_ent_health(ctx.my_player.entity)
+    local zombie_hp = compute_zombie_spawn_hp(max_hp)
     local cap = util.get_ent_health_cap(ctx.my_player.entity)
 
     local notplayer = fake_polymorph_into_entity("mods/quant.ew/files/system/local_health/notplayer/notplayer.xml")
@@ -455,7 +490,7 @@ local function player_died(silent)
     end
     do_switch_effect(false)
     EntitySetName(ctx.my_player.entity, ctx.my_id .. "?")
-    util.set_ent_health(ctx.my_player.entity, { max_hp, max_hp })
+    util.set_ent_health(ctx.my_player.entity, { zombie_hp, max_hp })
     util.set_ent_health_cap(ctx.my_player.entity, cap)
     local iron = LoadGameEffectEntityTo(
         ctx.my_player.entity,
@@ -499,7 +534,7 @@ local function player_died(silent)
     end
     reset_cast_state_if_has_any_other_item(ctx.my_player)
     perk_fns.update_perks_for_entity(perk_data, ctx.my_player.entity, allow_notplayer_perk)
-    util.set_ent_health(ctx.my_player.entity, { max_hp, max_hp })
+    util.set_ent_health(ctx.my_player.entity, { zombie_hp, max_hp })
     util.set_ent_health_cap(ctx.my_player.entity, cap)
     rpc.add_nickname_change_cursor()
     set_gold(gold)
