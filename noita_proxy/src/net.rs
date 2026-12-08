@@ -274,9 +274,8 @@ pub fn parse_combat_log_payload(
 
 pub fn push_combat_log_entry(log: &mut VecDeque<CombatLogEntry>, entry: CombatLogEntry) {
     let mergeable = matches!(entry.kind, CombatLogKind::Damage | CombatLogKind::Heal);
-    if mergeable
-        && let Some(last) = log.back_mut()
-    {
+    let last = if mergeable { log.back_mut() } else { None };
+    if let Some(last) = last {
         let now = entry.last_hit_at;
         let dt = now.saturating_duration_since(last.last_hit_at);
         if last.kind == entry.kind

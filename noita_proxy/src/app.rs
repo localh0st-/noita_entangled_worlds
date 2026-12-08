@@ -2869,9 +2869,7 @@ fn show_combat_log_ui(
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(show_heals, "Show heals");
         ui.checkbox(deaths_only, "Deaths & revives only");
-        if ui.button("Copy").clicked()
-            && let Some(cb) = clipboard.as_mut()
-        {
+        if ui.button("Copy").clicked() {
             let mut out = String::new();
             for e in &entries {
                 let time = format_elapsed(e.elapsed_secs);
@@ -2879,11 +2877,14 @@ fn show_combat_log_ui(
                 let cs = format_cause_source(e);
                 let hp_cur = format_combat_hp(e.hp_after);
                 let hp_max = format_combat_hp(e.max_hp);
-                let biome = if e.biome.is_empty() { "-" } else { &e.biome };
+                let b = e.biome.as_str();
+                let biome = if b.is_empty() { "-" } else { b };
                 let line = format!("[{time}] {ev} | HP {hp_cur}/{hp_max} | {cs} | {biome}\n");
                 out.push_str(&line);
             }
-            let _ = cb.set_text(out);
+            if let Some(cb) = clipboard.as_mut() {
+                let _ = cb.set_text(out);
+            }
         }
         if ui.button("Clear").clicked() {
             netman.combat_log.lock().unwrap().clear();
@@ -2965,11 +2966,8 @@ fn show_combat_log_ui(
                             ui.label(RichText::new(hp_str).monospace());
                             let cs = format_cause_source(entry);
                             ui.label(RichText::new(cs).color(color));
-                            let biome = if entry.biome.is_empty() {
-                                "-"
-                            } else {
-                                &entry.biome
-                            };
+                            let b = entry.biome.as_str();
+                            let biome = if b.is_empty() { "-" } else { b };
                             ui.label(biome);
                             ui.end_row();
                         }
