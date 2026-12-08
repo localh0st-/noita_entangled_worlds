@@ -277,7 +277,8 @@ pub fn push_combat_log_entry(log: &mut VecDeque<CombatLogEntry>, entry: CombatLo
     if mergeable
         && let Some(last) = log.back_mut()
     {
-        let dt = entry.last_hit_at.saturating_duration_since(last.last_hit_at);
+        let now = entry.last_hit_at;
+        let dt = now.saturating_duration_since(last.last_hit_at);
         if last.kind == entry.kind
             && last.cause == entry.cause
             && last.source == entry.source
@@ -2143,7 +2144,7 @@ mod combat_log_tests {
     fn parses_pipe_delimited_payload_with_spaces() {
         let now = Instant::now();
         let raw = "dmg|12.50|87.50|100.00|Coal Pits|Fire|Hiisi Grenadier";
-        let entry = parse_combat_log_payload(raw, 42, now).expect("should parse");
+        let entry = parse_combat_log_payload(raw, 42, now).unwrap();
         assert_eq!(entry.kind, CombatLogKind::Damage);
         assert_eq!(entry.elapsed_secs, 42);
         assert!((entry.amount - 12.5).abs() < 0.01);
@@ -2160,9 +2161,11 @@ mod combat_log_tests {
         let t1 = t0 + Duration::from_millis(300);
         let t2 = t0 + Duration::from_millis(500);
         let mut log = VecDeque::new();
-        let e1 = parse_combat_log_payload("dmg|2.00|98.00|100.00|Mines|Fire|", 10, t0).unwrap();
-        let e2 = parse_combat_log_payload("dmg|2.00|96.00|100.00|Mines|Fire|", 10, t1).unwrap();
+        let s1 = "dmg|2.00|98.00|100.00|Mines|Fire|";
+        let s2 = "dmg|2.00|96.00|100.00|Mines|Fire|";
         let d_raw = "death|0.00|0.00|100.00|Mines|Fire|Self";
+        let e1 = parse_combat_log_payload(s1, 10, t0).unwrap();
+        let e2 = parse_combat_log_payload(s2, 10, t1).unwrap();
         let death = parse_combat_log_payload(d_raw, 11, t2).unwrap();
         push_combat_log_entry(&mut log, e1);
         push_combat_log_entry(&mut log, e2);

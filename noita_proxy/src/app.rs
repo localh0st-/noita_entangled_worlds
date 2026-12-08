@@ -2825,7 +2825,10 @@ fn show_combat_log_ui(
     deaths_only: &mut bool,
     clipboard: &mut Option<Clipboard>,
 ) {
-    let entries: Vec<_> = netman.combat_log.lock().unwrap().iter().cloned().collect();
+    let entries: Vec<_> = {
+        let guard = netman.combat_log.lock().unwrap();
+        guard.iter().cloned().collect()
+    };
     let mut total_damage = 0.0f32;
     let mut total_heal = 0.0f32;
     let mut death_count = 0usize;
@@ -2847,17 +2850,20 @@ fn show_combat_log_ui(
         ui.heading("Personal Combat & Death Log");
         ui.separator();
         let dmg_str = format!("Damage taken: {}", format_combat_hp(total_damage));
-        ui.label(RichText::new(dmg_str).color(Color32::from_rgb(245, 110, 110)));
+        let dmg_col = Color32::from_rgb(245, 110, 110);
+        ui.label(RichText::new(dmg_str).color(dmg_col));
         ui.separator();
         let heal_str = format!("Healed: {}", format_combat_hp(total_heal));
-        ui.label(RichText::new(heal_str).color(Color32::from_rgb(110, 220, 130)));
+        let heal_col = Color32::from_rgb(110, 220, 130);
+        ui.label(RichText::new(heal_str).color(heal_col));
         ui.separator();
-        let death_color = if death_count > 0 {
+        let death_col = if death_count > 0 {
             Color32::from_rgb(255, 90, 90)
         } else {
             Color32::GRAY
         };
-        ui.label(RichText::new(format!("Deaths: {death_count}")).color(death_color));
+        let death_str = format!("Deaths: {death_count}");
+        ui.label(RichText::new(death_str).color(death_col));
     });
 
     ui.horizontal_wrapped(|ui| {
@@ -2874,7 +2880,8 @@ fn show_combat_log_ui(
                 let hp_cur = format_combat_hp(e.hp_after);
                 let hp_max = format_combat_hp(e.max_hp);
                 let biome = if e.biome.is_empty() { "-" } else { &e.biome };
-                out.push_str(&format!("[{time}] {ev} | HP {hp_cur}/{hp_max} | {cs} | {biome}\n"));
+                let line = format!("[{time}] {ev} | HP {hp_cur}/{hp_max} | {cs} | {biome}\n");
+                out.push_str(&line);
             }
             let _ = cb.set_text(out);
         }
@@ -2896,8 +2903,8 @@ fn show_combat_log_ui(
                     format!(" in {}", death.biome)
                 };
                 let msg = format!("Last death [{time}]: {cs}{loc}");
-                let rt = RichText::new(msg).strong();
-                ui.label(rt.color(Color32::from_rgb(255, 120, 120)));
+                let col = Color32::from_rgb(255, 120, 120);
+                ui.label(RichText::new(msg).strong().color(col));
             });
     }
 
