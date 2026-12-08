@@ -183,6 +183,15 @@ local function build_settings()
                     scope = MOD_SETTING_SCOPE_RUNTIME,
                 },
                 {
+                    id = "rebind_pause",
+                    ui_name = "Co-op pause button",
+                    ui_description = "Pause/unpause the game for all players (default: Pause/Break)",
+                    value_default = "72",
+                    ui_fn = ui_get_input,
+                    is_waiting_for_input = false,
+                    scope = MOD_SETTING_SCOPE_RUNTIME,
+                },
+                {
                     id = "no_gamepad",
                     ui_name = "dont add keybinds for gamepad",
                     ui_description = ":(",

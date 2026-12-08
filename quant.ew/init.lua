@@ -159,6 +159,7 @@ local function load_modules()
     ctx.load_system("player_backup")
     ctx.load_system("teammate_hud")
     ctx.load_system("combat_log")
+    ctx.load_system("coop_pause")
     if ctx.proxy_opt.shared_gold_drops then
         ctx.load_system("gold_sync")
     end
@@ -667,6 +668,18 @@ local function on_world_pre_update_inner()
 
     perk_fns.on_world_update()
     wake_up_waiting_threads(1)
+end
+
+function OnPausePreUpdate()
+    if net.connect_failed then
+        return
+    end
+    if ctx.cap.coop_pause ~= nil and ctx.cap.coop_pause.is_paused() then
+        util.tpcall(function()
+            net.update()
+            ctx.cap.coop_pause.on_pause_pre_update()
+        end)
+    end
 end
 
 function OnWorldPreUpdate() -- This is called every time the game is about to start updating the world

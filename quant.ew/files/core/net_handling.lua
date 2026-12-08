@@ -111,6 +111,15 @@ function net_handling.proxy.proxy_opt_bool(_, key, value)
     ctx.proxy_opt[key] = value == "true"
 end
 
+function net_handling.proxy.coop_pause(_, state, by)
+    local paused = state == "1"
+    if ctx.cap.coop_pause ~= nil then
+        ctx.cap.coop_pause.set_from_proxy(paused, by or "")
+    else
+        ctx.pending_coop_pause = { paused = paused, by = by or "" }
+    end
+end
+
 function net_handling.proxy.dc(_, peer_id)
     local player = ctx.players[peer_id]
     if

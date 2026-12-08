@@ -445,6 +445,8 @@ pub struct NetManager {
     restore_backup_requested: AtomicBool,
     pub reset_map: AtomicBool,
     pub combat_log: Mutex<VecDeque<CombatLogEntry>>,
+    pub coop_pause: Mutex<Option<String>>,
+    coop_pause_toggle_requested: AtomicBool,
     session_started: Instant,
     colors: Mutex<FxHashMap<u16, u32>>,
 }
@@ -458,6 +460,37 @@ impl NetManager {
 
     pub fn request_restore_backup(&self) {
         self.restore_backup_requested.store(true, Ordering::Relaxed);
+    }
+
+    pub fn toggle_coop_pause(&self) {
+        self.coop_pause_toggle_requested.store(true, Ordering::Relaxed);
+    }
+
+    fn apply_coop_pause(
+        &self,
+        state: &mut NetInnerState,
+        paused: bool,
+        by: String,
+        broadcast: bool,
+    ) {
+        {
+            let mut guard = self.coop_pause.lock().unwrap();
+            if paused {
+                *guard = Some(by.clone());
+            } else {
+                *guard = None;
+            }
+        }
+        let payload = if paused {
+            format!("1 {by}")
+        } else {
+            format!("0 {by}")
+        };
+        state.try_ms_write(&ws_encode_proxy("coop_pause", payload));
+        if broadcast {
+            let msg = NetMsg::CoopPause { paused, by };
+            self.broadcast(&msg, Reliability::Reliable);
+        }
     }
 
     pub fn new(peer: omni::PeerVariant, init: NetManagerInit, audio: AudioSettings) -> Arc<Self> {
@@ -509,6 +542,8 @@ impl NetManager {
             no_chunkmap_to_players: AtomicBool::new(true),
             no_chunkmap: AtomicBool::new(true),
             combat_log: Mutex::new(VecDeque::new()),
+            coop_pause: Mutex::new(None),
+            coop_pause_toggle_requested: AtomicBool::new(false),
             session_started: Instant::now(),
             colors: Default::default(),
         }
@@ -818,6 +853,11 @@ impl NetManager {
             {
                 state.try_ms_write(&ws_encode_proxy("force_restore_backup", backup));
             }
+            if self.coop_pause_toggle_requested.swap(false, Ordering::Relaxed) {
+                let currently_paused = self.coop_pause.lock().unwrap().is_some();
+                let by = self.init_settings.my_nickname.clone();
+                self.apply_coop_pause(state, !currently_paused, by, true);
+            }
 
             let flush_interval_ms =
                 WorldSyncPerfPreset::from_u8(self.world_sync_preset.load(Ordering::Relaxed))
@@ -1118,6 +1158,8 @@ impl NetManager {
             NetMsg::EndRun => {
                 state.try_ms_write(&ws_encode_proxy("end_run", self.peer.my_id().to_string()));
                 self.player_run_status.lock().unwrap().clear();
+                *self.coop_pause.lock().unwrap() = None;
+                state.try_ms_write(&ws_encode_proxy("coop_pause", "0"));
                 self.init_settings.save_state.clear_player_backup();
                 self.last_backup_secs.store(0, Ordering::Relaxed);
                 *self.last_backup_meta.lock().unwrap() = None;
@@ -1159,6 +1201,9 @@ impl NetManager {
                     let mut log = self.combat_log.lock().unwrap();
                     push_combat_log_entry(&mut log, entry);
                 }
+            }
+            NetMsg::CoopPause { paused, by } => {
+                self.apply_coop_pause(state, paused, by, false);
             }
             NetMsg::StartGame { settings, init } => {
                 let same_active_run = {
@@ -1229,6 +1274,13 @@ impl NetManager {
                         .cloned()
                     {
                         self.send(id, &NetMsg::PlayerRunStatus(status), Reliability::Reliable);
+                    }
+                    if self.is_host() {
+                        let paused_by = self.coop_pause.lock().unwrap().clone();
+                        if let Some(by) = paused_by {
+                            let msg = NetMsg::CoopPause { paused: true, by };
+                            self.send(id, &msg, Reliability::Reliable);
+                        }
                     }
                 }
             }
@@ -1617,6 +1669,10 @@ impl NetManager {
         state.try_ms_write(&NoitaInbound::Ready {
             my_peer_id: self.peer.my_id().into(),
         });
+        let paused_by = self.coop_pause.lock().unwrap().clone();
+        if let Some(by) = paused_by {
+            state.try_ms_write(&ws_encode_proxy("coop_pause", format!("1 {by}")));
+        }
         info!("Settings sent")
     }
 
@@ -1794,6 +1850,8 @@ impl NetManager {
                 state.des.reset();
                 state.flags.clear();
                 self.player_run_status.lock().unwrap().clear();
+                *self.coop_pause.lock().unwrap() = None;
+                state.try_ms_write(&ws_encode_proxy("coop_pause", "0"));
                 self.reset_map.store(true, Ordering::Relaxed);
             }
             Some("material_list") => {
@@ -2091,6 +2149,15 @@ impl NetManager {
                     }
                 }
             }
+            Some("coop_pause") => {
+                let target = match msg.next() {
+                    Some("1") => true,
+                    Some("0") => false,
+                    _ => self.coop_pause.lock().unwrap().is_none(),
+                };
+                let by = self.init_settings.my_nickname.clone();
+                self.apply_coop_pause(state, target, by, true);
+            }
             Some("flush") => self.peer.flush(),
             key => {
                 error!("Unknown msg from mod: {:?}", key)
@@ -2145,6 +2212,8 @@ impl NetManager {
             state.des.reset();
             state.flags.clear();
             self.player_run_status.lock().unwrap().clear();
+            *self.coop_pause.lock().unwrap() = None;
+            state.try_ms_write(&ws_encode_proxy("coop_pause", "0"));
             self.reset_map.store(true, Ordering::Relaxed);
             self.dirty.store(false, Ordering::Relaxed);
         }

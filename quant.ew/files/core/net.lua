@@ -114,7 +114,7 @@ local function handle_message(msg)
         local msg_l = string.sub(msg, 2)
         local res = string_split(msg_l, " ")
         local value2 = res[3]
-        if res[1] == "proxy_opt" and res[2] ~= nil then
+        if (res[1] == "proxy_opt" or res[1] == "coop_pause") and res[2] ~= nil then
             local val_start = string.find(msg_l, " ", #res[1] + 2, true)
             if val_start ~= nil then
                 value2 = string.sub(msg_l, val_start + 1)

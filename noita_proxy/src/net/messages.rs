@@ -65,6 +65,7 @@ pub(crate) enum NetMsg {
     PlayerRunStatus(PlayerRunStatus),
     SyncWorldSeed(u64),
     CombatLogEvent(CombatLogPayload),
+    CoopPause { paused: bool, by: String },
 }
 
 impl From<MessageRequest<WorldNetMessage>> for MessageRequest<NetMsg> {

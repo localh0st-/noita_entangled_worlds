@@ -1560,6 +1560,13 @@ impl App {
                 } else {
                     ui.label(tr("noita_not_yet"));
                 }
+                let paused_by = netman.coop_pause.lock().unwrap().clone();
+                if let Some(by) = paused_by {
+                    ui.separator();
+                    let label = format!("PAUSED by {by}");
+                    let col = Color32::from_rgb(255, 210, 90);
+                    ui.label(RichText::new(label).strong().color(col));
+                }
                 if self.app_saved_state.show_live_diag_bar {
                     let diag = netman.diagnostics.lock().unwrap().clone();
                     ui.separator();
@@ -1795,6 +1802,30 @@ impl App {
                     if let Some(status) = &self.save_slot_status {
                         ui.small(status);
                     }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let paused_by = netman.coop_pause.lock().unwrap().clone();
+                        let resume_col = Color32::from_rgb(55, 130, 65);
+                        let (btn_text, btn_fill, can_click) = match &paused_by {
+                            Some(_) => ("Resume Game", Some(resume_col), true),
+                            None => ("Pause Game", None, local_connected),
+                        };
+                        let mut btn = Button::new(btn_text);
+                        if let Some(fill) = btn_fill {
+                            btn = btn.fill(fill);
+                        }
+                        let tip = "Pause or resume the game for all players \
+                                   (in-game key: Pause/Break, rebindable in Mod Settings).";
+                        let resp = ui.add_enabled(can_click, btn).on_hover_text(tip);
+                        if resp.clicked() {
+                            netman.toggle_coop_pause();
+                        }
+                        if let Some(by) = paused_by {
+                            let msg = format!("Paused by {by}");
+                            let col = Color32::from_rgb(255, 210, 90);
+                            ui.label(RichText::new(msg).strong().color(col));
+                        }
+                    });
                     ui.add_space(6.0);
                     if accept_local && !local_connected {
                         match noita_launcher.launch_token() {
