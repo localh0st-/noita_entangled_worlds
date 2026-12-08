@@ -1882,16 +1882,14 @@ impl App {
                     }
                 }
                 ConnectedMenu::Map => self.map.ui(ui, netman, ctx),
-                ConnectedMenu::CombatLog => {
-                    show_combat_log_ui(
-                        ui,
-                        ctx,
-                        netman,
-                        &mut self.combat_log_show_heals,
-                        &mut self.combat_log_deaths_only,
-                        &mut self.clipboard,
-                    );
-                }
+                ConnectedMenu::CombatLog => show_combat_log_ui(
+                    ui,
+                    ctx,
+                    netman,
+                    &mut self.combat_log_show_heals,
+                    &mut self.combat_log_deaths_only,
+                    &mut self.clipboard,
+                ),
                 ConnectedMenu::BanList => {
                     let mut ban_list = netman.ban_list.lock().unwrap();
                     let mut i = ban_list.len();
@@ -2848,15 +2846,11 @@ fn show_combat_log_ui(
     ui.horizontal_wrapped(|ui| {
         ui.heading("Personal Combat & Death Log");
         ui.separator();
-        ui.label(
-            RichText::new(format!("Damage taken: {}", format_combat_hp(total_damage)))
-                .color(Color32::from_rgb(245, 110, 110)),
-        );
+        let dmg_str = format!("Damage taken: {}", format_combat_hp(total_damage));
+        ui.label(RichText::new(dmg_str).color(Color32::from_rgb(245, 110, 110)));
         ui.separator();
-        ui.label(
-            RichText::new(format!("Healed: {}", format_combat_hp(total_heal)))
-                .color(Color32::from_rgb(110, 220, 130)),
-        );
+        let heal_str = format!("Healed: {}", format_combat_hp(total_heal));
+        ui.label(RichText::new(heal_str).color(Color32::from_rgb(110, 220, 130)));
         ui.separator();
         let death_color = if death_count > 0 {
             Color32::from_rgb(255, 90, 90)
@@ -2901,11 +2895,9 @@ fn show_combat_log_ui(
                 } else {
                     format!(" in {}", death.biome)
                 };
-                ui.label(
-                    RichText::new(format!("Last death [{time}]: {cs}{loc}"))
-                        .strong()
-                        .color(Color32::from_rgb(255, 120, 120)),
-                );
+                let msg = format!("Last death [{time}]: {cs}{loc}");
+                let rt = RichText::new(msg).strong();
+                ui.label(rt.color(Color32::from_rgb(255, 120, 120)));
             });
     }
 
@@ -2921,13 +2913,9 @@ fn show_combat_log_ui(
         .collect();
 
     if filtered.is_empty() {
-        ui.label(
-            RichText::new(
-                "No combat events recorded yet. Incoming damage, heals, deaths, and revives will \
-                 appear here automatically while playing.",
-            )
-            .weak(),
-        );
+        let empty_msg = "No combat events recorded yet. Incoming damage, heals, deaths, \
+                         and revives will appear here automatically while playing.";
+        ui.label(RichText::new(empty_msg).weak());
     } else {
         ScrollArea::vertical()
             .auto_shrink(false)
@@ -2952,9 +2940,10 @@ fn show_combat_log_ui(
                                 CombatLogKind::Death => Color32::from_rgb(255, 80, 80),
                                 CombatLogKind::Revive => Color32::from_rgb(110, 210, 245),
                             };
-                            ui.label(RichText::new(format_elapsed(entry.elapsed_secs)).monospace());
-                            let mut ev_text =
-                                RichText::new(format_combat_event_label(entry)).color(color);
+                            let time = format_elapsed(entry.elapsed_secs);
+                            ui.label(RichText::new(time).monospace());
+                            let ev = format_combat_event_label(entry);
+                            let mut ev_text = RichText::new(ev).color(color);
                             if matches!(entry.kind, CombatLogKind::Death | CombatLogKind::Revive) {
                                 ev_text = ev_text.strong();
                             }
@@ -2967,7 +2956,8 @@ fn show_combat_log_ui(
                                 "-".to_string()
                             };
                             ui.label(RichText::new(hp_str).monospace());
-                            ui.label(RichText::new(format_cause_source(entry)).color(color));
+                            let cs = format_cause_source(entry);
+                            ui.label(RichText::new(cs).color(color));
                             let biome = if entry.biome.is_empty() { "-" } else { &entry.biome };
                             ui.label(biome);
                             ui.end_row();

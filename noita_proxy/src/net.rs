@@ -276,21 +276,24 @@ pub fn push_combat_log_entry(log: &mut VecDeque<CombatLogEntry>, entry: CombatLo
     let mergeable = matches!(entry.kind, CombatLogKind::Damage | CombatLogKind::Heal);
     if mergeable
         && let Some(last) = log.back_mut()
-        && last.kind == entry.kind
-        && last.cause == entry.cause
-        && last.source == entry.source
-        && entry.last_hit_at.saturating_duration_since(last.last_hit_at) <= COMBAT_LOG_MERGE_WINDOW
     {
-        last.amount += entry.amount;
-        last.hp_after = entry.hp_after;
-        last.max_hp = entry.max_hp;
-        last.hits = last.hits.saturating_add(1);
-        last.elapsed_secs = entry.elapsed_secs;
-        last.last_hit_at = entry.last_hit_at;
-        if !entry.biome.is_empty() {
-            last.biome = entry.biome;
+        let dt = entry.last_hit_at.saturating_duration_since(last.last_hit_at);
+        if last.kind == entry.kind
+            && last.cause == entry.cause
+            && last.source == entry.source
+            && dt <= COMBAT_LOG_MERGE_WINDOW
+        {
+            last.amount += entry.amount;
+            last.hp_after = entry.hp_after;
+            last.max_hp = entry.max_hp;
+            last.hits = last.hits.saturating_add(1);
+            last.elapsed_secs = entry.elapsed_secs;
+            last.last_hit_at = entry.last_hit_at;
+            if !entry.biome.is_empty() {
+                last.biome = entry.biome;
+            }
+            return;
         }
-        return;
     }
     if log.len() >= MAX_COMBAT_LOG_ENTRIES {
         log.pop_front();
@@ -2139,12 +2142,8 @@ mod combat_log_tests {
     #[test]
     fn parses_pipe_delimited_payload_with_spaces() {
         let now = Instant::now();
-        let entry = parse_combat_log_payload(
-            "dmg|12.50|87.50|100.00|Coal Pits|Fire|Hiisi Grenadier",
-            42,
-            now,
-        )
-        .expect("should parse");
+        let raw = "dmg|12.50|87.50|100.00|Coal Pits|Fire|Hiisi Grenadier";
+        let entry = parse_combat_log_payload(raw, 42, now).expect("should parse");
         assert_eq!(entry.kind, CombatLogKind::Damage);
         assert_eq!(entry.elapsed_secs, 42);
         assert!((entry.amount - 12.5).abs() < 0.01);
@@ -2158,20 +2157,13 @@ mod combat_log_tests {
     #[test]
     fn merges_rapid_dot_ticks_and_preserves_deaths() {
         let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(300);
+        let t2 = t0 + Duration::from_millis(500);
         let mut log = VecDeque::new();
         let e1 = parse_combat_log_payload("dmg|2.00|98.00|100.00|Mines|Fire|", 10, t0).unwrap();
-        let e2 = parse_combat_log_payload(
-            "dmg|2.00|96.00|100.00|Mines|Fire|",
-            10,
-            t0 + Duration::from_millis(300),
-        )
-        .unwrap();
-        let death = parse_combat_log_payload(
-            "death|0.00|0.00|100.00|Mines|Fire|Self",
-            11,
-            t0 + Duration::from_millis(500),
-        )
-        .unwrap();
+        let e2 = parse_combat_log_payload("dmg|2.00|96.00|100.00|Mines|Fire|", 10, t1).unwrap();
+        let d_raw = "death|0.00|0.00|100.00|Mines|Fire|Self";
+        let death = parse_combat_log_payload(d_raw, 11, t2).unwrap();
         push_combat_log_entry(&mut log, e1);
         push_combat_log_entry(&mut log, e2);
         push_combat_log_entry(&mut log, death);
