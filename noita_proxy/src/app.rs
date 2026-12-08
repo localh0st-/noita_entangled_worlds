@@ -2965,7 +2965,11 @@ fn show_combat_log_ui(
                             ui.label(RichText::new(hp_str).monospace());
                             let cs = format_cause_source(entry);
                             ui.label(RichText::new(cs).color(color));
-                            let biome = if entry.biome.is_empty() { "-" } else { &entry.biome };
+                            let biome = if entry.biome.is_empty() {
+                                "-"
+                            } else {
+                                &entry.biome
+                            };
                             ui.label(biome);
                             ui.end_row();
                         }
