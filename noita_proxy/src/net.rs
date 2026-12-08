@@ -2291,11 +2291,11 @@ mod combat_log_tests {
         let a1 = "dealt|40.00|60.00|100.00|3|0000000000000001|Alice|Mines|Projectile|Hiisi";
         let a2 = "dealt|25.00|35.00|100.00|2|0000000000000001|Alice|Mines|Projectile|Hiisi";
         let b1 = "dealt|35.00|0.00|100.00|1|0000000000000002|Bob|Mines|Projectile|Hiisi";
-        let d_raw = "death|0.00|0.00|100.00|1|0000000000000001|Alice|Mines|Fire|Self";
+        let d1 = "death|0.00|0.00|100.00|1|0000000000000001|Alice|Mines|Fire|Self";
         let e1 = parse_combat_log_payload(a1, me, "Alice", 10, t0).unwrap();
         let e2 = parse_combat_log_payload(a2, me, "Alice", 10, t1).unwrap();
         let e3 = parse_combat_log_payload(b1, me, "Alice", 10, t2).unwrap();
-        let death = parse_combat_log_payload(d_raw, me, "Alice", 11, t3).unwrap();
+        let death = parse_combat_log_payload(d1, me, "Alice", 11, t3).unwrap();
         push_combat_log_entry(&mut log, e1);
         push_combat_log_entry(&mut log, e2);
         push_combat_log_entry(&mut log, e3);

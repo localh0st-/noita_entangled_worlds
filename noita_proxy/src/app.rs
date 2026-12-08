@@ -2886,6 +2886,28 @@ fn resolve_combat_actor_name(
     peer_id.to_string()
 }
 
+fn ensure_combat_summary<'a>(
+    map: &'a mut HashMap<OmniPeerId, PlayerCombatSummary>,
+    peer_id: OmniPeerId,
+    fallback: &str,
+    my_id: OmniPeerId,
+    my_name: &str,
+    nicknames: &HashMap<OmniPeerId, String>,
+) -> &'a mut PlayerCombatSummary {
+    map.entry(peer_id).or_insert_with(|| {
+        let name = resolve_combat_actor_name(peer_id, fallback, my_id, my_name, nicknames);
+        PlayerCombatSummary {
+            peer_id,
+            name,
+            is_me: peer_id == my_id,
+            dealt: 0.0,
+            taken: 0.0,
+            healed: 0.0,
+            deaths: 0,
+        }
+    })
+}
+
 fn show_combat_log_ui(
     ui: &mut Ui,
     ctx: &Context,
@@ -2902,24 +2924,9 @@ fn show_combat_log_ui(
     let my_name = netman.init_settings.my_nickname.as_str();
 
     let mut summary_map: HashMap<OmniPeerId, PlayerCombatSummary> = HashMap::new();
-    let mut ensure_player = |peer_id: OmniPeerId, fallback: &str| {
-        summary_map.entry(peer_id).or_insert_with(|| {
-            let name = resolve_combat_actor_name(peer_id, fallback, my_id, my_name, &nicknames);
-            PlayerCombatSummary {
-                peer_id,
-                name,
-                is_me: peer_id == my_id,
-                dealt: 0.0,
-                taken: 0.0,
-                healed: 0.0,
-                deaths: 0,
-            }
-        });
-    };
-
-    ensure_player(my_id, my_name);
+    ensure_combat_summary(&mut summary_map, my_id, my_name, my_id, my_name, &nicknames);
     for peer in netman.peer.iter_peer_ids() {
-        ensure_player(peer, "");
+        ensure_combat_summary(&mut summary_map, peer, "", my_id, my_name, &nicknames);
     }
 
     let mut total_dealt = 0.0f32;
@@ -2929,15 +2936,20 @@ fn show_combat_log_ui(
     let mut last_death: Option<&CombatLogEntry> = None;
 
     for e in &entries {
-        ensure_player(e.actor_peer_id, &e.actor_name);
-        if let Some(st) = summary_map.get_mut(&e.actor_peer_id) {
-            match e.kind {
-                CombatLogKind::DamageDealt => st.dealt += e.amount,
-                CombatLogKind::Damage => st.taken += e.amount,
-                CombatLogKind::Heal => st.healed += e.amount,
-                CombatLogKind::Death => st.deaths += 1,
-                CombatLogKind::Revive => {}
-            }
+        let st = ensure_combat_summary(
+            &mut summary_map,
+            e.actor_peer_id,
+            &e.actor_name,
+            my_id,
+            my_name,
+            &nicknames,
+        );
+        match e.kind {
+            CombatLogKind::DamageDealt => st.dealt += e.amount,
+            CombatLogKind::Damage => st.taken += e.amount,
+            CombatLogKind::Heal => st.healed += e.amount,
+            CombatLogKind::Death => st.deaths += 1,
+            CombatLogKind::Revive => {}
         }
         let matches_player = filters.player.is_none_or(|p| p == e.actor_peer_id);
         if matches_player {
