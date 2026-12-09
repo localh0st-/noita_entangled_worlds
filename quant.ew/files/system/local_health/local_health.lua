@@ -414,8 +414,9 @@ local function compute_zombie_spawn_hp(max_hp)
     if best_ratio == nil then
         return max_hp
     end
+    local scaled_ratio = math.min(1, best_ratio * 2)
     local min_hp = math.min(1 / 25, max_hp)
-    return math.max(max_hp * best_ratio, min_hp)
+    return math.max(max_hp * scaled_ratio, min_hp)
 end
 
 local function player_died(silent)

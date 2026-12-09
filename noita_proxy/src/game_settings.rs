@@ -32,7 +32,7 @@ const HM_WARP_HINT: &str = "Shows a one-time [Warp to HM] button at spawn for fr
 
 const PER_PLAYER_WANDS_HINT: &str = "Each player gets their own copy of world-spawned pedestal wands in the selected biomes. Holy Mountain shop wands stay shared, and dropped wands still sync normally.";
 
-const ZOMBIE_HP_MATCH_HINT: &str = "When enabled, a downed player's zombie spawns at the same HP % as the healthiest living teammate instead of 100% HP.";
+const ZOMBIE_HP_MATCH_HINT: &str = "When enabled, a downed player's zombie spawns at 2x the highest living teammate's HP % (capped at 100%) instead of always 100% HP.";
 
 const FIRST_TWO_WAND_BIOMES: &str = "COALMINE,COALMINE_ALT,EXCAVATIONSITE,FUNGICAVE";
 
@@ -545,7 +545,7 @@ impl GameSettings {
                                     if ui
                                         .checkbox(
                                             &mut temp,
-                                            "Zombie HP matches highest teammate HP %",
+                                            "Zombie HP = 2x highest teammate HP % (max 100%)",
                                         )
                                         .on_hover_text(ZOMBIE_HP_MATCH_HINT)
                                         .changed()
