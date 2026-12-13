@@ -10,6 +10,7 @@ local IGNORE_EFFECTS = {
     POLYMORPH_CESSATION = true,
     POLYMORPH_UNSTABLE = true,
     NO_WAND_EDITING = true,
+    EDIT_WANDS_EVERYWHERE = true,
     RESPAWN = true,
 }
 

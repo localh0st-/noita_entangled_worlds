@@ -1,4 +1,4 @@
-<Entity>
+<Entity tags="ew_twwe_aura">
     <InheritTransformComponent>
     </InheritTransformComponent>
     <UIIconComponent

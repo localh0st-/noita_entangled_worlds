@@ -80,13 +80,56 @@ function rpc.remove_homing(clear_area)
     end
 end
 
+local KEEP_EFFECTS_ON_REVIVE = {
+    EDIT_WANDS_EVERYWHERE = true,
+    RESPAWN = true,
+}
+
+local KEEP_LONG_BUFFS_ON_REVIVE = {
+    PROTECTION_ALL = true,
+    PROTECTION_FIRE = true,
+    PROTECTION_RADIOACTIVITY = true,
+    PROTECTION_EXPLOSION = true,
+    PROTECTION_MELEE = true,
+    PROTECTION_ELECTRICITY = true,
+    PROTECTION_FREEZE = true,
+    PROTECTION_POLYMORPH = true,
+    ALL_SEEING_EYE = true,
+    BREATH_UNDERWATER = true,
+    NIGHTVISION = true,
+    MANA_REGENERATION = true,
+    EXTRA_MONEY = true,
+    EXTRA_MONEY_TRICK_KILL = true,
+    SAVING_GRACE = true,
+}
+
+local function should_keep_child_on_revive(child, com)
+    if EntityHasTag(child, "perk_entity") then
+        return true
+    end
+    if EntityHasTag(child, "ew_twwe_aura") or EntityGetFilename(child) == "mods/quant.ew/files/system/player/twwe.xml" then
+        return false
+    end
+    if com ~= nil then
+        local effect = ComponentGetValue2(com, "effect")
+        if KEEP_EFFECTS_ON_REVIVE[effect] then
+            return true
+        end
+        local frames = ComponentGetValue2(com, "frames")
+        if KEEP_LONG_BUFFS_ON_REVIVE[effect] and (frames == -1 or frames >= 60 * 60) then
+            return true
+        end
+    end
+    return false
+end
+
 local function remove_stuff(ent)
     if ent == nil then
         ent = ctx.my_player.entity
     end
     for _, child in ipairs(EntityGetAllChildren(ent) or {}) do
-        if not EntityHasTag(child, "perk_entity") then
-            local com = EntityGetFirstComponentIncludingDisabled(child, "GameEffectComponent")
+        local com = EntityGetFirstComponentIncludingDisabled(child, "GameEffectComponent")
+        if not should_keep_child_on_revive(child, com) then
             local comt = EntityGetFirstComponentIncludingDisabled(child, "LifetimeComponent")
             if
                 (
@@ -250,6 +293,7 @@ local function allow_notplayer_perk(perk_id)
         GENOME_MORE_LOVE = true,
         GENOME_MORE_HATRED = true,
         GLOBAL_GORE = true,
+        APOTHEOSIS_VOID = true,
     }
     return not ignored_perks[perk_id]
 end

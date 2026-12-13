@@ -33,6 +33,7 @@ local perks_to_ignore = {
     GLOBAL_GORE = true,
     EXTRA_MONEY_TRICK_KILL = true,
     EXTRA_MONEY = true,
+    APOTHEOSIS_VOID = true,
 }
 
 local global_perks = {
@@ -132,7 +133,10 @@ local function give_one_perk(entity_who_picked, perk_info, count, allow_globals,
         EntityAddChild(entity_who_picked, icon)
     end
 
-    if not perks_to_ignore[perk_info.id] or (allow_globals and global_perks[perk_info.id]) then
+    if
+        (not perk_info.one_off_effect and not perks_to_ignore[perk_info.id])
+        or (allow_globals and global_perks[perk_info.id])
+    then
         -- add game effect
         if perk_info.game_effect ~= nil then
             local game_effect_comp, ent = GetGameEffectLoadTo(entity_who_picked, perk_info.game_effect, true)

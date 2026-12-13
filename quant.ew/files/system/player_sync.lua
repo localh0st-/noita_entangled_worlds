@@ -330,12 +330,10 @@ function module.on_world_update()
             if find_later or (HasFlagPersistent("ew_twwe") and has_twwe_locally == nil) then
                 find_later = false
                 RemoveFlagPersistent("ew_twwe")
-                for _, ent in ipairs(EntityGetAllChildren(ctx.my_player.entity)) do
-                    local com = EntityGetFirstComponentIncludingDisabled(ent, "GameEffectComponent")
+                for _, ent in ipairs(EntityGetAllChildren(ctx.my_player.entity) or {}) do
                     if
-                        com ~= nil
-                        and ComponentGetValue2(com, "effect") == "EDIT_WANDS_EVERYWHERE"
-                        and not EntityHasTag(ent, "perk_entity")
+                        EntityHasTag(ent, "ew_twwe_aura")
+                        or EntityGetFilename(ent) == "mods/quant.ew/files/system/player/twwe.xml"
                     then
                         RemoveFlagPersistent("ew_twwe")
                         EntityKill(ent)
