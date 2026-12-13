@@ -27,11 +27,48 @@ function on_open(entity_item)
     end
 end
 
+local function mark_personal_chest_drops(max_before, max_after)
+    for ent = max_before + 1, max_after do
+        if EntityGetIsAlive(ent) and EntityGetRootEntity(ent) == ent then
+            local is_wand = EntityHasTag(ent, "wand")
+            local is_spell = EntityHasTag(ent, "card_action")
+            local is_pickup_item = false
+            if
+                not is_wand
+                and not is_spell
+                and not EntityHasTag(ent, "gold_nugget")
+                and not EntityHasTag(ent, "chest")
+                and not EntityHasTag(ent, "heart")
+            then
+                local item_comp = EntityGetFirstComponentIncludingDisabled(ent, "ItemComponent")
+                if
+                    item_comp ~= nil
+                    and ComponentGetValue2(item_comp, "is_pickable") == true
+                    and ComponentGetValue2(item_comp, "auto_pickup") ~= true
+                then
+                    local fname = EntityGetFilename(ent) or ""
+                    if
+                        not string.find(fname, "heart", 1, true)
+                        and not string.find(fname, "spell_refresh", 1, true)
+                        and not string.find(fname, "chest", 1, true)
+                    then
+                        is_pickup_item = true
+                    end
+                end
+            end
+            if is_wand or is_spell or is_pickup_item then
+                CrossCall("ew_make_personal_chest_drop", ent)
+            end
+        end
+    end
+end
+
 function init(entity_id)
     if
         ComponentGetValue2(GetUpdatedComponentID(), "call_init_function")
         and ComponentGetValue2(GetUpdatedComponentID(), "execute_on_added")
     then
+        local max_before = EntitiesGetMaxID()
         if GlobalsGetValue("ew_shared_gold_drops", "0") == "1" then
             local is_remote = EntityHasTag(entity_id, "ew_remote_chest")
             local orig_load = EntityLoad
@@ -62,6 +99,7 @@ function init(entity_id)
         else
             old(entity_id)
         end
+        mark_personal_chest_drops(max_before, EntitiesGetMaxID())
         EntityKill(entity_id)
     end
 end
