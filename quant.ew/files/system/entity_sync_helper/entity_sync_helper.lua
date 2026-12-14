@@ -154,22 +154,6 @@ util.add_cross_call("ew_broken_wand", function(ent, x, y)
     end
 end)
 
-util.add_cross_call("ew_make_personal_chest_drop", function(ent)
-    if ent == nil or ent == 0 or not EntityGetIsAlive(ent) then
-        return
-    end
-    ewext.notrack(ent)
-    EntityAddTag(ent, "ew_no_enemy_sync")
-    EntityAddTag(ent, "ew_personal_wand")
-    if EntityGetFirstComponentIncludingDisabled(ent, "LuaComponent", "ew_des_lua") == nil then
-        EntityAddComponent2(ent, "LuaComponent", {
-            _tags = "enabled_in_world,enabled_in_hand,enabled_in_inventory,ew_des_lua,ew_remove_on_send",
-            script_throw_item = "mods/quant.ew/files/system/entity_sync_helper/item_notify.lua",
-            execute_every_n_frame = -1,
-        })
-    end
-end)
-
 util.add_cross_call("ew_thrown", function(thrown_item)
     if
         thrown_item ~= nil

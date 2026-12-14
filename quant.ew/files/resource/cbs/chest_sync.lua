@@ -57,7 +57,15 @@ local function mark_personal_chest_drops(max_before, max_after)
                 end
             end
             if is_wand or is_spell or is_pickup_item then
-                CrossCall("ew_make_personal_chest_drop", ent)
+                EntityAddTag(ent, "ew_no_enemy_sync")
+                EntityAddTag(ent, "ew_personal_wand")
+                if EntityGetFirstComponentIncludingDisabled(ent, "LuaComponent", "ew_des_lua") == nil then
+                    EntityAddComponent2(ent, "LuaComponent", {
+                        _tags = "enabled_in_world,enabled_in_hand,enabled_in_inventory,ew_des_lua,ew_remove_on_send",
+                        script_throw_item = "mods/quant.ew/files/system/entity_sync_helper/item_notify.lua",
+                        execute_every_n_frame = -1,
+                    })
+                end
             end
         end
     end
@@ -99,7 +107,7 @@ function init(entity_id)
         else
             old(entity_id)
         end
-        mark_personal_chest_drops(max_before, EntitiesGetMaxID())
+        pcall(mark_personal_chest_drops, max_before, EntitiesGetMaxID())
         EntityKill(entity_id)
     end
 end
